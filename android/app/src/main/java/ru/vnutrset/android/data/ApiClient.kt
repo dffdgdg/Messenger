@@ -245,6 +245,51 @@ class ApiClient(private val sessionStore: SessionStore) {
         }
     }
 
+    suspend fun listDepartments(): List<DepartmentDto> = withContext(Dispatchers.IO) {
+        AppJson.decodeFromString(authorizedText("GET", "/api/v1/departments", null))
+    }
+
+    suspend fun createKanbanCard(
+        departmentId: Long,
+        title: String,
+        description: String,
+        priority: String,
+        column: String = "todo",
+    ): KanbanCardDto = withContext(Dispatchers.IO) {
+        val payload = AppJson.encodeToString(
+            CreateKanbanCardRequest(
+                title = title.trim(),
+                description = description.trim(),
+                column = column,
+                priority = priority,
+            ),
+        )
+        AppJson.decodeFromString(authorizedText("POST", "/api/v1/departments/$departmentId/kanban", payload))
+    }
+
+    suspend fun updateMyProfile(surname: String?, name: String?, midname: String?): UserSummaryDto =
+        withContext(Dispatchers.IO) {
+            val payload = AppJson.encodeToString(
+                UpdateProfileRequest(
+                    surname = surname?.trim()?.takeIf { it.isNotEmpty() },
+                    name = name?.trim()?.takeIf { it.isNotEmpty() },
+                    midname = midname?.trim()?.takeIf { it.isNotEmpty() },
+                ),
+            )
+            AppJson.decodeFromString(authorizedText("PUT", "/api/v1/users/me/profile", payload))
+        }
+
+    suspend fun changePassword(currentPassword: String, newPassword: String) =
+        withContext(Dispatchers.IO) {
+            val payload = AppJson.encodeToString(
+                ChangePasswordRequest(
+                    currentPassword = currentPassword,
+                    newPassword = newPassword,
+                ),
+            )
+            authorizedText("POST", "/api/v1/auth/password", payload)
+        }
+
     suspend fun createGroupChat(name: String, memberIds: List<Long>): ChatDto =
         withContext(Dispatchers.IO) {
             val payload = AppJson.encodeToString(

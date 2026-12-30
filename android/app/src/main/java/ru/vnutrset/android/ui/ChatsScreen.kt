@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CreateNewFolder
+import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.MarkChatRead
@@ -80,6 +81,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -132,12 +134,24 @@ fun ChatsScreen(
     onCreateFolder: (String) -> Unit,
     onDeleteFolder: (Long) -> Unit,
     onOpenSaved: () -> Unit,
+    onSelectDepartment: (Long) -> Unit,
+    onCreateKanbanCard: (Long, String, String, String) -> Unit,
+    onOpenKanbanCard: (Long, Long) -> Unit,
+    onCloseKanbanCard: () -> Unit,
+    onMoveKanbanCard: (Long, Long, String) -> Unit,
+    onToggleKanbanChecklist: (Long, Long, Long, Boolean) -> Unit,
+    onAddKanbanComment: (Long, Long, String) -> Unit,
+    onUpdateProfile: (String, String, String) -> Unit,
+    onChangePassword: (String, String) -> Unit,
     onLogout: () -> Unit,
 ) {
     var tab by remember { mutableIntStateOf(0) }
     var query by remember { mutableStateOf("") }
     var chatFilter by remember { mutableStateOf("all") }
     var statusDialogOpen by remember { mutableStateOf(false) }
+    var editProfileOpen by remember { mutableStateOf(false) }
+    var changePassOpen by remember { mutableStateOf(false) }
+    var createCardOpen by remember { mutableStateOf(false) }
     var sessionsDialogOpen by remember { mutableStateOf(false) }
     var foldersDialogOpen by remember { mutableStateOf(false) }
     var menuChat by remember { mutableStateOf<ChatDto?>(null) }
@@ -212,7 +226,8 @@ fun ChatsScreen(
                                 when (tab) {
                                     0 -> "Чаты"
                                     1 -> "Контакты"
-                                    else -> "Звонки"
+                                    2 -> "Звонки"
+                                    else -> "Отдел"
                                 },
                                 fontWeight = FontWeight.Bold,
                             )
@@ -268,6 +283,12 @@ fun ChatsScreen(
                     icon = { Icon(Icons.Default.Call, contentDescription = null) },
                     label = { Text("Звонки") },
                 )
+                NavigationBarItem(
+                    selected = tab == 3,
+                    onClick = { tab = 3 },
+                    icon = { Icon(Icons.Default.Dashboard, contentDescription = null) },
+                    label = { Text("Отдел") },
+                )
             }
         },
         floatingActionButton = {
@@ -278,6 +299,14 @@ fun ChatsScreen(
                     contentColor = Color.White,
                 ) {
                     Icon(Icons.Default.Add, contentDescription = "Создать группу")
+                }
+            } else if (tab == 3 && state.selectedDepartmentId != null) {
+                FloatingActionButton(
+                    onClick = { createCardOpen = true },
+                    containerColor = BrandBlue,
+                    contentColor = Color.White,
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = "Новая задача")
                 }
             }
         },
@@ -326,7 +355,7 @@ fun ChatsScreen(
                     )
                 }
             }
-            if (tab != 2) {
+            if (tab == 0 || tab == 1) {
                 OutlinedTextField(
                     value = query,
                     onValueChange = {
@@ -417,7 +446,7 @@ fun ChatsScreen(
                         )
                     }
                 }
-                else -> {
+                2 -> {
                     if (state.callHistory.isEmpty()) {
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Text("История звонков пуста", color = TextSecondary)
@@ -431,6 +460,37 @@ fun ChatsScreen(
                                     onRedial = { onCallChat(item.chatId) },
                                 )
                             }
+                        }
+                    }
+                }
+                else -> {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        if (state.departments.size > 1) {
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                            ) {
+                                items(state.departments, key = { it.id }) { d ->
+                                    FilterChip(
+                                        selected = state.selectedDepartmentId == d.id,
+                                        onClick = { onSelectDepartment(d.id) },
+                                        label = { Text(d.name) },
+                                    )
+                                }
+                            }
+                        }
+                        if (state.selectedDepartmentId == null) {
+                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Text("Нет доступных отделов", color = TextSecondary)
+                            }
+                        } else {
+                            KanbanStage(
+                                cards = state.deptKanbanCards,
+                                users = state.users,
+                                onOpenCard = onOpenKanbanCard,
+                            )
                         }
                     }
                 }
@@ -728,12 +788,136 @@ fun ChatsScreen(
                     ) {
                         Text("Активные сессии")
                     }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        OutlinedButton(
+                            onClick = { editProfileOpen = true },
+                            modifier = Modifier.weight(1f),
+                        ) { Text("ФИО") }
+                        OutlinedButton(
+                            onClick = { changePassOpen = true },
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Пароль") }
+                    }
                 }
             },
             confirmButton = {
                 TextButton(onClick = { statusDialogOpen = false }) { Text("Закрыть") }
             },
         )
+    }
+
+    if (editProfileOpen) {
+        val me = state.currentUser
+        var surname by remember { mutableStateOf(me?.surname.orEmpty()) }
+        var firstName by remember { mutableStateOf(me?.name.orEmpty()) }
+        var midname by remember { mutableStateOf(me?.midname.orEmpty()) }
+        AlertDialog(
+            onDismissRequest = { editProfileOpen = false },
+            title = { Text("Изменить ФИО") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = surname, onValueChange = { surname = it }, label = { Text("Фамилия") }, singleLine = true)
+                    OutlinedTextField(value = firstName, onValueChange = { firstName = it }, label = { Text("Имя") }, singleLine = true)
+                    OutlinedTextField(value = midname, onValueChange = { midname = it }, label = { Text("Отчество") }, singleLine = true)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onUpdateProfile(surname, firstName, midname)
+                        editProfileOpen = false
+                    },
+                ) { Text("Сохранить") }
+            },
+            dismissButton = { TextButton(onClick = { editProfileOpen = false }) { Text("Отмена") } },
+        )
+    }
+
+    if (changePassOpen) {
+        var curPass by remember { mutableStateOf("") }
+        var newPass by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { changePassOpen = false },
+            title = { Text("Сменить пароль") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = curPass,
+                        onValueChange = { curPass = it },
+                        label = { Text("Текущий пароль") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                    )
+                    OutlinedTextField(
+                        value = newPass,
+                        onValueChange = { newPass = it },
+                        label = { Text("Новый пароль (от 6 симв.)") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onChangePassword(curPass, newPass)
+                        changePassOpen = false
+                    },
+                    enabled = curPass.isNotBlank() && newPass.length >= 6,
+                ) { Text("Изменить") }
+            },
+            dismissButton = { TextButton(onClick = { changePassOpen = false }) { Text("Отмена") } },
+        )
+    }
+
+    if (createCardOpen && state.selectedDepartmentId != null) {
+        var cardTitle by remember { mutableStateOf("") }
+        var cardDesc by remember { mutableStateOf("") }
+        var prio by remember { mutableStateOf("medium") }
+        AlertDialog(
+            onDismissRequest = { createCardOpen = false },
+            title = { Text("Новая задача") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = cardTitle, onValueChange = { cardTitle = it }, label = { Text("Заголовок") }, singleLine = true)
+                    OutlinedTextField(value = cardDesc, onValueChange = { cardDesc = it }, label = { Text("Описание") }, maxLines = 4)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(
+                            listOf("low" to "Низк.", "medium" to "Сред.", "high" to "Выс.", "urgent" to "Срочно"),
+                            key = { it.first },
+                        ) { (code, label) ->
+                            FilterChip(selected = prio == code, onClick = { prio = code }, label = { Text(label) })
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onCreateKanbanCard(state.selectedDepartmentId, cardTitle, cardDesc, prio)
+                        createCardOpen = false
+                    },
+                    enabled = cardTitle.isNotBlank(),
+                ) { Text("Создать") }
+            },
+            dismissButton = { TextButton(onClick = { createCardOpen = false }) { Text("Отмена") } },
+        )
+    }
+
+    if (tab == 3) {
+        state.activeKanbanDetails?.let { details ->
+            KanbanCardDetailsSheet(
+                details = details,
+                users = state.users,
+                onDismiss = onCloseKanbanCard,
+                onMove = onMoveKanbanCard,
+                onToggleChecklist = onToggleKanbanChecklist,
+                onAddComment = onAddKanbanComment,
+            )
+        }
     }
 
     if (sessionsDialogOpen) {

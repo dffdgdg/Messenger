@@ -61,6 +61,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import ru.vnutrset.android.data.KanbanCardDetailsDto
 import ru.vnutrset.android.data.KanbanCardDto
 import ru.vnutrset.android.data.PresentationKind
 import ru.vnutrset.android.data.UserSummaryDto
@@ -345,97 +346,117 @@ fun CallScreen(
     }
 
     state.activeKanbanDetails?.let { details ->
-        var commentDraft by remember(details.card.id) { mutableStateOf("") }
-        val card = details.card
-        val colOptions = listOf(
-            "todo" to "К вып.",
-            "in_progress" to "В работе",
-            "review" to "Проверка",
-            "done" to "Готово",
+        KanbanCardDetailsSheet(
+            details = details,
+            users = state.users,
+            onDismiss = onCloseKanbanCard,
+            onMove = onMoveKanbanCard,
+            onToggleChecklist = onToggleKanbanChecklist,
+            onAddComment = onAddKanbanComment,
         )
-        ModalBottomSheet(onDismissRequest = onCloseKanbanCard) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(card.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                if (card.description.isNotBlank()) {
-                    Text(card.description, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun KanbanCardDetailsSheet(
+    details: KanbanCardDetailsDto,
+    users: Map<Long, UserSummaryDto>,
+    onDismiss: () -> Unit,
+    onMove: (Long, Long, String) -> Unit,
+    onToggleChecklist: (Long, Long, Long, Boolean) -> Unit,
+    onAddComment: (Long, Long, String) -> Unit,
+) {
+    var commentDraft by remember(details.card.id) { mutableStateOf("") }
+    val card = details.card
+    val colOptions = listOf(
+        "todo" to "К вып.",
+        "in_progress" to "В работе",
+        "review" to "Проверка",
+        "done" to "Готово",
+    )
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(card.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            if (card.description.isNotBlank()) {
+                Text(card.description, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+            }
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(colOptions, key = { it.first }) { (key, label) ->
+                    FilterChip(
+                        selected = card.column == key,
+                        onClick = { onMove(card.departmentId, card.id, key) },
+                        label = { Text(label) },
+                    )
                 }
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(colOptions, key = { it.first }) { (key, label) ->
-                        FilterChip(
-                            selected = card.column == key,
-                            onClick = { onMoveKanbanCard(card.departmentId, card.id, key) },
-                            label = { Text(label) },
-                        )
-                    }
-                }
-                if (details.checklist.isNotEmpty()) {
-                    Text("ЧЕКЛИСТ", style = MaterialTheme.typography.labelSmall, color = TextSecondary, fontWeight = FontWeight.Bold)
-                    LazyColumn(modifier = Modifier.heightIn(max = 150.dp)) {
-                        items(details.checklist.sortedBy { it.position }, key = { it.id }) { item ->
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        onToggleKanbanChecklist(card.departmentId, card.id, item.id, !item.isDone)
-                                    },
-                            ) {
-                                Checkbox(
-                                    checked = item.isDone,
-                                    onCheckedChange = {
-                                        onToggleKanbanChecklist(card.departmentId, card.id, item.id, it)
-                                    },
-                                )
-                                Text(item.text, style = MaterialTheme.typography.bodySmall)
-                            }
-                        }
-                    }
-                }
-                Text("КОММЕНТАРИИ (${details.comments.size})", style = MaterialTheme.typography.labelSmall, color = TextSecondary, fontWeight = FontWeight.Bold)
-                LazyColumn(
-                    modifier = Modifier.heightIn(max = 160.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    items(details.comments, key = { it.id }) { c ->
-                        val author = c.authorId?.let { state.users[it]?.displayName() } ?: "Система"
-                        Column(
+            }
+            if (details.checklist.isNotEmpty()) {
+                Text("ЧЕКЛИСТ", style = MaterialTheme.typography.labelSmall, color = TextSecondary, fontWeight = FontWeight.Bold)
+                LazyColumn(modifier = Modifier.heightIn(max = 150.dp)) {
+                    items(details.checklist.sortedBy { it.position }, key = { it.id }) { item ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(SurfaceAlt)
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                                .clickable {
+                                    onToggleChecklist(card.departmentId, card.id, item.id, !item.isDone)
+                                },
                         ) {
-                            Text(author, style = MaterialTheme.typography.labelSmall, color = BrandBlue)
-                            Text(c.body, style = MaterialTheme.typography.bodySmall)
+                            Checkbox(
+                                checked = item.isDone,
+                                onCheckedChange = {
+                                    onToggleChecklist(card.departmentId, card.id, item.id, it)
+                                },
+                            )
+                            Text(item.text, style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    OutlinedTextField(
-                        value = commentDraft,
-                        onValueChange = { commentDraft = it },
-                        placeholder = { Text("Комментарий…") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                    IconButton(
-                        onClick = {
-                            onAddKanbanComment(card.departmentId, card.id, commentDraft)
-                            commentDraft = ""
-                        },
-                        enabled = commentDraft.isNotBlank(),
+            }
+            Text("КОММЕНТАРИИ (${details.comments.size})", style = MaterialTheme.typography.labelSmall, color = TextSecondary, fontWeight = FontWeight.Bold)
+            LazyColumn(
+                modifier = Modifier.heightIn(max = 160.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                items(details.comments, key = { it.id }) { c ->
+                    val author = c.authorId?.let { users[it]?.displayName() } ?: "Система"
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(SurfaceAlt)
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Отправить", tint = BrandBlue)
+                        Text(author, style = MaterialTheme.typography.labelSmall, color = BrandBlue)
+                        Text(c.body, style = MaterialTheme.typography.bodySmall)
                     }
+                }
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                OutlinedTextField(
+                    value = commentDraft,
+                    onValueChange = { commentDraft = it },
+                    placeholder = { Text("Комментарий…") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(
+                    onClick = {
+                        onAddComment(card.departmentId, card.id, commentDraft)
+                        commentDraft = ""
+                    },
+                    enabled = commentDraft.isNotBlank(),
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Отправить", tint = BrandBlue)
                 }
             }
         }
@@ -523,7 +544,7 @@ private fun PokerStage(
 }
 
 @Composable
-private fun KanbanStage(
+fun KanbanStage(
     cards: List<KanbanCardDto>,
     users: Map<Long, UserSummaryDto>,
     onOpenCard: (Long, Long) -> Unit,

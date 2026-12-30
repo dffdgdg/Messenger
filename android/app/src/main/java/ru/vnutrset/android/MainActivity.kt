@@ -182,6 +182,15 @@ class MainActivity : ComponentActivity() {
                                     onCreateFolder = vm::createFolder,
                                     onDeleteFolder = vm::deleteFolder,
                                     onOpenSaved = vm::openSavedMessages,
+                                    onSelectDepartment = vm::selectDepartment,
+                                    onCreateKanbanCard = vm::createKanbanCard,
+                                    onOpenKanbanCard = vm::openKanbanCard,
+                                    onCloseKanbanCard = vm::closeKanbanCard,
+                                    onMoveKanbanCard = vm::moveKanbanCard,
+                                    onToggleKanbanChecklist = vm::toggleKanbanChecklist,
+                                    onAddKanbanComment = vm::addKanbanComment,
+                                    onUpdateProfile = vm::updateMyProfile,
+                                    onChangePassword = vm::changePassword,
                                     onLogout = vm::logout,
                                 )
                             }

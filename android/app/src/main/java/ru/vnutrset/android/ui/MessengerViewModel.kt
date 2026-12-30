@@ -33,6 +33,7 @@ import ru.vnutrset.android.data.CallStateDto
 import ru.vnutrset.android.data.ChatDto
 import ru.vnutrset.android.data.ChatFolderDto
 import ru.vnutrset.android.data.ChatMemberDto
+import ru.vnutrset.android.data.DepartmentDto
 import ru.vnutrset.android.data.GlobalSearchHitDto
 import ru.vnutrset.android.data.KanbanCardDetailsDto
 import ru.vnutrset.android.data.KanbanCardDto
@@ -98,6 +99,9 @@ data class UiState(
     val presentation: CallPresentationDto? = null,
     val boardElements: List<BoardElementDto> = emptyList(),
     val kanbanCards: List<KanbanCardDto> = emptyList(),
+    val departments: List<DepartmentDto> = emptyList(),
+    val selectedDepartmentId: Long? = null,
+    val deptKanbanCards: List<KanbanCardDto> = emptyList(),
     val activeKanbanDetails: KanbanCardDetailsDto? = null,
     val protocolWarning: String? = null,
     val screenFrame: ScreenFrame? = null,
@@ -266,6 +270,18 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
 
     fun refreshWorkspace() {
         inFlightOrFailedImages.clear()
+        viewModelScope.launch {
+            runCatching { api.listDepartments() }
+                .onSuccess { depts ->
+                    _state.update { st ->
+                        val picked = st.selectedDepartmentId
+                            ?: st.currentUser?.departmentId
+                            ?: depts.firstOrNull()?.id
+                        st.copy(departments = depts, selectedDepartmentId = picked)
+                    }
+                    _state.value.selectedDepartmentId?.let { loadDeptKanban(it) }
+                }
+        }
         viewModelScope.launch {
             runCatching {
                 val users = api.listUsers().associateBy { it.id }
@@ -1510,16 +1526,82 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(activeKanbanDetails = null) }
     }
 
+    fun selectDepartment(deptId: Long) {
+        _state.update { it.copy(selectedDepartmentId = deptId) }
+        loadDeptKanban(deptId)
+    }
+
+    fun loadDeptKanban(deptId: Long) {
+        viewModelScope.launch {
+            runCatching { api.listKanbanCards(deptId) }
+                .onSuccess { cards ->
+                    _state.update { st ->
+                        if (st.selectedDepartmentId == deptId) st.copy(deptKanbanCards = cards) else st
+                    }
+                }
+        }
+    }
+
+    fun createKanbanCard(deptId: Long, title: String, description: String, priority: String) {
+        val clean = title.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            runCatching { api.createKanbanCard(deptId, clean, description, priority, "todo") }
+                .onSuccess { card ->
+                    _state.update { st ->
+                        val next = if (st.selectedDepartmentId == deptId) st.deptKanbanCards + card else st.deptKanbanCards
+                        st.copy(deptKanbanCards = next, error = "Задача создана")
+                    }
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(error = err.message ?: "Не удалось создать задачу") }
+                }
+        }
+    }
+
+    fun updateMyProfile(surname: String, name: String, midname: String) {
+        viewModelScope.launch {
+            runCatching { api.updateMyProfile(surname, name, midname) }
+                .onSuccess { updated ->
+                    _state.update { st ->
+                        st.copy(
+                            currentUser = updated,
+                            users = st.users + (updated.id to updated),
+                            error = "Профиль обновлён",
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(error = err.message ?: "Не удалось обновить профиль") }
+                }
+        }
+    }
+
+    fun changePassword(currentPassword: String, newPassword: String) {
+        if (currentPassword.isBlank() || newPassword.length < 6) {
+            _state.update { it.copy(error = "Новый пароль должен быть не короче 6 символов") }
+            return
+        }
+        viewModelScope.launch {
+            runCatching { api.changePassword(currentPassword, newPassword) }
+                .onSuccess { _state.update { it.copy(error = "Пароль изменён") } }
+                .onFailure { err ->
+                    _state.update { it.copy(error = err.message ?: "Не удалось сменить пароль") }
+                }
+        }
+    }
+
     fun moveKanbanCard(deptId: Long, cardId: Long, column: String) {
         viewModelScope.launch {
             runCatching { api.moveKanbanCard(deptId, cardId, column, 0) }
                 .onSuccess { updated ->
                     _state.update { st ->
                         val nextCards = st.kanbanCards.map { if (it.id == updated.id) updated else it }
+                        val nextDept = st.deptKanbanCards.map { if (it.id == updated.id) updated else it }
                         val nextDet = st.activeKanbanDetails?.let { d ->
                             if (d.card.id == updated.id) d.copy(card = updated) else d
                         }
-                        st.copy(kanbanCards = nextCards, activeKanbanDetails = nextDet)
+                        st.copy(kanbanCards = nextCards, deptKanbanCards = nextDept, activeKanbanDetails = nextDet)
                     }
                 }
                 .onFailure { err ->
@@ -1848,6 +1930,9 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
                         val cards = runCatching { api.listKanbanCards(ev.departmentId) }.getOrDefault(emptyList())
                         _state.update { it.copy(kanbanCards = cards) }
                     }
+                }
+                if (_state.value.selectedDepartmentId == ev.departmentId) {
+                    loadDeptKanban(ev.departmentId)
                 }
             }
             is ServerEvent.CallBoardUpdated -> {

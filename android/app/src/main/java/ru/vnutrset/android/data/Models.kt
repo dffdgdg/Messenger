@@ -261,6 +261,39 @@ data class ApiMetaDto(
 )
 
 @Serializable
+data class DepartmentDto(
+    val id: Long,
+    val name: String,
+    @SerialName("parent_department_id") val parentDepartmentId: Long? = null,
+    @SerialName("chat_id") val chatId: Long? = null,
+    @SerialName("head_id") val headId: Long? = null,
+)
+
+@Serializable
+data class CreateKanbanCardRequest(
+    val title: String,
+    val description: String = "",
+    val column: String = "todo",
+    val priority: String = "medium",
+    @SerialName("assignee_id") val assigneeId: Long? = null,
+    @SerialName("due_date") val dueDate: String? = null,
+    val labels: List<String> = emptyList(),
+)
+
+@Serializable
+data class UpdateProfileRequest(
+    val surname: String? = null,
+    val name: String? = null,
+    val midname: String? = null,
+)
+
+@Serializable
+data class ChangePasswordRequest(
+    @SerialName("current_password") val currentPassword: String,
+    @SerialName("new_password") val newPassword: String,
+)
+
+@Serializable
 data class ActiveSessionDto(
     @SerialName("family_id") val familyId: String,
     @SerialName("created_at") val createdAt: String = "",

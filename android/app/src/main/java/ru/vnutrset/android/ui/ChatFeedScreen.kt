@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -54,6 +55,7 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Mood
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.Pause
@@ -134,11 +136,30 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private val QUICK_REACTIONS = listOf("👍", "❤️", "😂", "😮", "🔥", "🎉")
+private val EMOJI_GROUPS = listOf(
+    "Смайлы" to listOf("😀", "😂", "😊", "😉", "😍", "🤔", "😎", "🥳", "😅", "😢", "😡", "😴", "🤯", "🤩", "😇", "🙏"),
+    "Жесты" to listOf("👍", "👎", "👌", "✌️", "👏", "🤝", "💪", "🙌", "👋", "☝️", "🤞", "🫶"),
+    "Работа" to listOf("✅", "❌", "⚠️", "🚀", "🔥", "💡", "📌", "📎", "📝", "📅", "⏰", "📊", "🎯", "🛠️", "🔒", "🎉"),
+    "Символы" to listOf("❤️", "💙", "💚", "💛", "💜", "⭐", "✨", "⚡", "💯", "❓", "❗", "➡️"),
+)
+
+private fun formatDateDivider(iso: String): String {
+    val dateStr = iso.take(10)
+    val parsed = runCatching { LocalDate.parse(dateStr) }.getOrNull() ?: return dateStr
+    val today = LocalDate.now(ZoneId.systemDefault())
+    return when (parsed) {
+        today -> "Сегодня"
+        today.minusDays(1) -> "Вчера"
+        else -> parsed.format(DateTimeFormatter.ofPattern("d MMMM", Locale("ru")))
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -227,6 +248,7 @@ fun ChatFeedScreen(
     var filesSheetOpen by remember(chatId) { mutableStateOf(false) }
     var scheduledSheetOpen by remember(chatId) { mutableStateOf(false) }
     var sendOptionsOpen by remember { mutableStateOf(false) }
+    var emojiPickerOpen by remember { mutableStateOf(false) }
     var groupSettingsOpen by remember { mutableStateOf(false) }
     var addMemberOpen by remember { mutableStateOf(false) }
     var confirmLeaveOpen by remember { mutableStateOf(false) }
@@ -437,6 +459,9 @@ fun ChatFeedScreen(
                         IconButton(onClick = { picker.launch(arrayOf("*/*")) }) {
                             Icon(Icons.Default.AttachFile, contentDescription = "Прикрепить", tint = TextSecondary)
                         }
+                        IconButton(onClick = { emojiPickerOpen = true }) {
+                            Icon(Icons.Default.Mood, contentDescription = "Эмодзи", tint = TextSecondary)
+                        }
                         OutlinedTextField(
                             value = draft,
                             onValueChange = {
@@ -600,7 +625,27 @@ fun ChatFeedScreen(
                         }
                     }
                 }
-                items(displayedMessages, key = { it.id }) { msg ->
+                itemsIndexed(displayedMessages, key = { _, it -> it.id }) { idx, msg ->
+                    val prevDate = displayedMessages.getOrNull(idx - 1)?.createdAt?.take(10)
+                    val curDate = msg.createdAt.take(10)
+                    if (curDate.isNotEmpty() && curDate != prevDate) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = formatDateDivider(msg.createdAt),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(SurfaceDark)
+                                    .padding(horizontal = 10.dp, vertical = 3.dp),
+                            )
+                        }
+                    }
                     val isMine = msg.senderId == state.currentUser?.id
                     MessageBubble(
                         msg = msg,
@@ -1407,6 +1452,47 @@ fun ChatFeedScreen(
                 TextButton(onClick = { sendOptionsOpen = false }) { Text("Отмена") }
             },
         )
+    }
+
+    if (emojiPickerOpen) {
+        var groupIdx by remember { mutableStateOf(0) }
+        val (_, emojis) = EMOJI_GROUPS[groupIdx.coerceIn(0, EMOJI_GROUPS.lastIndex)]
+        ModalBottomSheet(onDismissRequest = { emojiPickerOpen = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    itemsIndexed(EMOJI_GROUPS) { i, (label, _) ->
+                        FilterChip(selected = groupIdx == i, onClick = { groupIdx = i }, label = { Text(label) })
+                    }
+                }
+                emojis.chunked(8).forEach { rowItems ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                    ) {
+                        rowItems.forEach { em ->
+                            Text(
+                                text = em,
+                                style = MaterialTheme.typography.headlineSmall,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        val next = draft + em
+                                        draft = next
+                                        if (editingMsg == null) onDraftChange(next)
+                                    }
+                                    .padding(6.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 
     if (scheduledSheetOpen) {

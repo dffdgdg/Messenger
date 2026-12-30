@@ -27,6 +27,7 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material.icons.filled.PresentToAll
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -36,6 +37,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -61,10 +63,12 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import ru.vnutrset.android.data.BoardPointDto
 import ru.vnutrset.android.data.KanbanCardDetailsDto
 import ru.vnutrset.android.data.KanbanCardDto
 import ru.vnutrset.android.data.PresentationKind
 import ru.vnutrset.android.data.UserSummaryDto
+import java.time.Instant
 
 private val POKER_CARDS = listOf("1", "2", "3", "5", "8", "13", "21", "?")
 
@@ -86,6 +90,11 @@ fun CallScreen(
     onAddKanbanComment: (Long, Long, String) -> Unit,
     onArchiveKanbanCard: (Long, Long) -> Unit,
     onDeleteKanbanCard: (Long, Long) -> Unit,
+    onStartPresentation: (String, Boolean) -> Unit,
+    onStopPresentation: () -> Unit,
+    onAddBoardStroke: (String, List<BoardPointDto>) -> Unit,
+    onClearBoard: () -> Unit,
+    onKickParticipant: (Long) -> Unit,
     onRequestImage: (String) -> Unit,
     onLeave: () -> Unit,
     onEndForAll: () -> Unit,
@@ -95,7 +104,21 @@ fun CallScreen(
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
     var chatOpen by remember { mutableStateOf(false) }
+    var presentMenuOpen by remember { mutableStateOf(false) }
+    var pokerPromptOpen by remember { mutableStateOf(false) }
+    var kickTargetId by remember { mutableStateOf<Long?>(null) }
     var chatDraft by remember { mutableStateOf("") }
+    var callElapsedSecs by remember(call.callId) { mutableLongStateOf(0L) }
+    val canModerate = call.initiatorId == state.currentUser?.id || state.currentUser?.roles?.isAdmin == true
+
+    LaunchedEffect(call.callId, call.startedAt) {
+        val startedMs = runCatching { Instant.parse(call.startedAt).toEpochMilli() }.getOrNull()
+            ?: System.currentTimeMillis()
+        while (true) {
+            callElapsedSecs = ((System.currentTimeMillis() - startedMs) / 1000L).coerceAtLeast(0L)
+            delay(1000L)
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -103,16 +126,25 @@ fun CallScreen(
             .background(BgDark)
             .padding(16.dp),
     ) {
-        Text(
-            text = chatTitle,
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold,
-        )
-        Text(
-            text = "Участников: ${call.participantIds.size}",
-            style = MaterialTheme.typography.bodySmall,
-            color = TextSecondary,
-        )
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = chatTitle,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    text = "Участников: ${call.participantIds.size} · ${callElapsedSecs / 60}:${(callElapsedSecs % 60).toString().padStart(2, '0')}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary,
+                )
+            }
+            TextButton(onClick = { presentMenuOpen = true }) {
+                Icon(Icons.Default.PresentToAll, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Показать")
+            }
+        }
         Spacer(Modifier.height(12.dp))
 
         Box(
@@ -166,7 +198,11 @@ fun CallScreen(
                     }
                 }
                 PresentationKind.Whiteboard -> {
-                    WhiteboardViewer(elements = state.boardElements)
+                    WhiteboardViewer(
+                        elements = state.boardElements,
+                        onAddStroke = onAddBoardStroke,
+                        onClearBoard = onClearBoard,
+                    )
                 }
                 is PresentationKind.Timer -> {
                     TimerStage(kind = kind, onToggle = onTimerToggle)
@@ -206,7 +242,14 @@ fun CallScreen(
                 val user = state.users[uid]
                 val speaking = state.speakingUsers.contains(uid)
                 val muted = call.mutedUserIds.contains(uid)
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = if (canModerate && uid != state.currentUser?.id) {
+                        Modifier.clickable { kickTargetId = uid }
+                    } else {
+                        Modifier
+                    },
+                ) {
                     AvatarBadge(
                         initials = user?.initials() ?: "#$uid",
                         avatarUrl = user?.avatarUrl,
@@ -359,6 +402,113 @@ fun CallScreen(
             onAddComment = onAddKanbanComment,
             onArchive = onArchiveKanbanCard,
             onDelete = onDeleteKanbanCard,
+        )
+    }
+
+    if (presentMenuOpen) {
+        ModalBottomSheet(onDismissRequest = { presentMenuOpen = false }) {
+            Column(modifier = Modifier.padding(bottom = 24.dp)) {
+                Text(
+                    text = "Показать в звонке",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                )
+                ListItem(
+                    headlineContent = { Text("Интерактивная доска") },
+                    modifier = Modifier.clickable {
+                        onStartPresentation("""{"kind":"whiteboard"}""", false)
+                        presentMenuOpen = false
+                    },
+                )
+                ListItem(
+                    headlineContent = { Text("Таймер · 5 минут") },
+                    modifier = Modifier.clickable {
+                        val now = System.currentTimeMillis()
+                        onStartPresentation("""{"kind":"timer","duration_secs":300,"remaining_secs":300,"running":true,"updated_at_ms":$now}""", false)
+                        presentMenuOpen = false
+                    },
+                )
+                ListItem(
+                    headlineContent = { Text("Таймер · 15 минут") },
+                    modifier = Modifier.clickable {
+                        val now = System.currentTimeMillis()
+                        onStartPresentation("""{"kind":"timer","duration_secs":900,"remaining_secs":900,"running":true,"updated_at_ms":$now}""", false)
+                        presentMenuOpen = false
+                    },
+                )
+                ListItem(
+                    headlineContent = { Text("Planning Poker") },
+                    modifier = Modifier.clickable {
+                        presentMenuOpen = false
+                        pokerPromptOpen = true
+                    },
+                )
+                for (d in state.departments) {
+                    ListItem(
+                        headlineContent = { Text("Канбан: ${d.name}") },
+                        modifier = Modifier.clickable {
+                            onStartPresentation("""{"kind":"kanban","department_id":${d.id}}""", false)
+                            presentMenuOpen = false
+                        },
+                    )
+                }
+                if (state.presentation != null) {
+                    ListItem(
+                        headlineContent = { Text("Остановить показ", color = DangerRed) },
+                        modifier = Modifier.clickable {
+                            onStopPresentation()
+                            presentMenuOpen = false
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    if (pokerPromptOpen) {
+        var topic by remember { mutableStateOf("Оценка задачи") }
+        AlertDialog(
+            onDismissRequest = { pokerPromptOpen = false },
+            title = { Text("Planning Poker") },
+            text = {
+                OutlinedTextField(
+                    value = topic,
+                    onValueChange = { topic = it },
+                    label = { Text("Тема") },
+                    singleLine = true,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val safe = topic.trim().replace("\\", "\\\\").replace("\"", "\\\"")
+                        onStartPresentation("""{"kind":"poker","topic":"$safe","revealed":false,"voted_user_ids":[],"revealed_votes":{}}""", false)
+                        pokerPromptOpen = false
+                    },
+                    enabled = topic.isNotBlank(),
+                ) { Text("Запустить") }
+            },
+            dismissButton = { TextButton(onClick = { pokerPromptOpen = false }) { Text("Отмена") } },
+        )
+    }
+
+    kickTargetId?.let { uid ->
+        val name = state.users[uid]?.displayName() ?: "#$uid"
+        AlertDialog(
+            onDismissRequest = { kickTargetId = null },
+            title = { Text("Исключить из звонка?") },
+            text = { Text("Отключить «$name» от текущего звонка?") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onKickParticipant(uid)
+                        kickTargetId = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = DangerRed),
+                ) { Text("Исключить") }
+            },
+            dismissButton = { TextButton(onClick = { kickTargetId = null }) { Text("Отмена") } },
         )
     }
 }

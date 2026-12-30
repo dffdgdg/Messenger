@@ -535,6 +535,24 @@ class ApiClient(private val sessionStore: SessionStore) {
         arr.mapNotNull { el -> (el as? JsonObject)?.let(::parseBoardElement) }
     }
 
+    suspend fun applyBoardOp(callId: String, opJson: String) = withContext(Dispatchers.IO) {
+        authorizedText("POST", "/api/v1/calls/$callId/board/op", opJson)
+    }
+
+    suspend fun setPresentation(callId: String, bodyJson: String): CallPresentationDto? =
+        withContext(Dispatchers.IO) {
+            val raw = authorizedText("PUT", "/api/v1/calls/$callId/presentation", bodyJson).trim()
+            if (raw.isEmpty() || raw == "null") null else parsePresentation(AppJson.parseToJsonElement(raw).jsonObject)
+        }
+
+    suspend fun stopPresentation(callId: String) = withContext(Dispatchers.IO) {
+        authorizedText("DELETE", "/api/v1/calls/$callId/presentation", null)
+    }
+
+    suspend fun kickParticipant(callId: String, userId: Long) = withContext(Dispatchers.IO) {
+        authorizedText("POST", "/api/v1/calls/$callId/kick/$userId", "")
+    }
+
     suspend fun markRead(chatId: Long, lastMessageId: Long) = withContext(Dispatchers.IO) {
         val payload = AppJson.encodeToString(MarkReadRequest(lastMessageId))
         runCatching { authorizedText("POST", "/api/v1/chats/$chatId/read", payload) }

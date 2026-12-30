@@ -26,6 +26,7 @@ import ru.vnutrset.android.data.AppUpdateManifest
 import ru.vnutrset.android.data.AppUpdater
 import ru.vnutrset.android.data.BoardElementDto
 import ru.vnutrset.android.data.BoardOpEvent
+import ru.vnutrset.android.data.BoardPointDto
 import ru.vnutrset.android.data.CallChatMessageDto
 import ru.vnutrset.android.data.CallHistoryItemDto
 import ru.vnutrset.android.data.CallPresentationDto
@@ -323,9 +324,9 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun refreshCallHistory() {
+    fun refreshCallHistory(filter: String = "all") {
         viewModelScope.launch {
-            runCatching { api.listCallHistory() }
+            runCatching { api.listCallHistory(filter) }
                 .onSuccess { list -> _state.update { it.copy(callHistory = list) } }
         }
     }
@@ -912,6 +913,89 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
             runCatching { api.sendActivityAction(callId, """{"action":"poker_reveal"}""") }
                 .onSuccess { pres -> if (pres != null) _state.update { it.copy(presentation = pres) } }
                 .onFailure { err -> _state.update { it.copy(error = err.message) } }
+        }
+    }
+
+    fun startPresentation(kindJson: String, force: Boolean = false) {
+        val callId = _state.value.activeCall?.callId ?: return
+        viewModelScope.launch {
+            val body = """{"kind":$kindJson,"force":$force}"""
+            runCatching { api.setPresentation(callId, body) }
+                .onSuccess { pres ->
+                    _state.update { it.copy(presentation = pres) }
+                    if (pres?.kind is PresentationKind.Whiteboard) {
+                        val els = runCatching { api.listCallBoard(callId) }.getOrDefault(emptyList())
+                        _state.update { it.copy(boardElements = els) }
+                    } else if (pres?.kind is PresentationKind.Kanban) {
+                        val cards = runCatching { api.listKanbanCards(pres.kind.departmentId) }.getOrDefault(emptyList())
+                        _state.update { it.copy(kanbanCards = cards) }
+                    }
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(error = err.message ?: "Не удалось запустить показ") }
+                }
+        }
+    }
+
+    fun stopPresentation() {
+        val callId = _state.value.activeCall?.callId ?: return
+        viewModelScope.launch {
+            runCatching { api.stopPresentation(callId) }
+                .onSuccess {
+                    _state.update {
+                        it.copy(
+                            presentation = null,
+                            boardElements = emptyList(),
+                            kanbanCards = emptyList(),
+                            activeKanbanDetails = null,
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(error = err.message ?: "Не удалось остановить показ") }
+                }
+        }
+    }
+
+    fun addBoardStroke(colorHex: String, points: List<BoardPointDto>) {
+        val callId = _state.value.activeCall?.callId ?: return
+        val myId = _state.value.currentUser?.id ?: return
+        if (points.size < 2) return
+        val id = java.util.UUID.randomUUID().toString()
+        val ptsJson = points.joinToString(",") { """{"x":${it.x},"y":${it.y}}""" }
+        val opJson = """{"op":"upsert","element":{"id":"$id","author_id":$myId,"version":1,"color":"$colorHex","stroke_width":3.5,"z_index":${_state.value.boardElements.size},"kind":{"shape":"stroke","points":[$ptsJson]}}}"""
+        val localEl = BoardElementDto(
+            id = id,
+            color = colorHex,
+            strokeWidth = 3.5f,
+            zIndex = _state.value.boardElements.size,
+            shape = "stroke",
+            points = points,
+        )
+        _state.update { it.copy(boardElements = it.boardElements + localEl) }
+        viewModelScope.launch {
+            runCatching { api.applyBoardOp(callId, opJson) }
+                .onFailure { err -> _state.update { it.copy(error = err.message ?: "Ошибка рисования") } }
+        }
+    }
+
+    fun clearBoard() {
+        val callId = _state.value.activeCall?.callId ?: return
+        _state.update { it.copy(boardElements = emptyList()) }
+        viewModelScope.launch {
+            runCatching { api.applyBoardOp(callId, """{"op":"clear"}""") }
+                .onFailure { err -> _state.update { it.copy(error = err.message ?: "Ошибка очистки доски") } }
+        }
+    }
+
+    fun kickCallParticipant(userId: Long) {
+        val callId = _state.value.activeCall?.callId ?: return
+        viewModelScope.launch {
+            runCatching { api.kickParticipant(callId, userId) }
+                .onSuccess { _state.update { it.copy(error = "Участник исключён из звонка") } }
+                .onFailure { err ->
+                    _state.update { it.copy(error = err.message ?: "Не удалось исключить участника") }
+                }
         }
     }
 

@@ -134,6 +134,7 @@ fun ChatsScreen(
     onCreateFolder: (String) -> Unit,
     onDeleteFolder: (Long) -> Unit,
     onOpenSaved: () -> Unit,
+    onFilterCallHistory: (String) -> Unit,
     onSelectDepartment: (Long) -> Unit,
     onCreateKanbanCard: (Long, String, String, String) -> Unit,
     onOpenKanbanCard: (Long, Long) -> Unit,
@@ -151,6 +152,7 @@ fun ChatsScreen(
     var tab by remember { mutableIntStateOf(0) }
     var query by remember { mutableStateOf("") }
     var chatFilter by remember { mutableStateOf("all") }
+    var callFilter by remember { mutableStateOf("all") }
     var kanbanFilter by remember { mutableStateOf("all") }
     var statusDialogOpen by remember { mutableStateOf(false) }
     var editProfileOpen by remember { mutableStateOf(false) }
@@ -451,18 +453,40 @@ fun ChatsScreen(
                     }
                 }
                 2 -> {
-                    if (state.callHistory.isEmpty()) {
-                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Text("История звонков пуста", color = TextSecondary)
-                        }
-                    } else {
-                        LazyColumn(modifier = Modifier.fillMaxSize()) {
-                            items(state.callHistory, key = { it.callId }) { item ->
-                                CallHistoryRow(
-                                    item = item,
-                                    state = state,
-                                    onRedial = { onCallChat(item.chatId) },
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 6.dp),
+                        ) {
+                            items(
+                                listOf("all" to "Все", "missed" to "Пропущенные", "incoming" to "Входящие", "outgoing" to "Исходящие"),
+                                key = { it.first },
+                            ) { (code, label) ->
+                                FilterChip(
+                                    selected = callFilter == code,
+                                    onClick = {
+                                        callFilter = code
+                                        onFilterCallHistory(code)
+                                    },
+                                    label = { Text(label) },
                                 )
+                            }
+                        }
+                        if (state.callHistory.isEmpty()) {
+                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Text("История звонков пуста", color = TextSecondary)
+                            }
+                        } else {
+                            LazyColumn(modifier = Modifier.fillMaxSize()) {
+                                items(state.callHistory, key = { it.callId }) { item ->
+                                    CallHistoryRow(
+                                        item = item,
+                                        state = state,
+                                        onRedial = { onCallChat(item.chatId) },
+                                    )
+                                }
                             }
                         }
                     }

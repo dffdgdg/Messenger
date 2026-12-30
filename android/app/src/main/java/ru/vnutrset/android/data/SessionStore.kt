@@ -45,6 +45,40 @@ class SessionStore(context: Context) {
         get() = prefs.getString(KEY_USERNAME, "") ?: ""
         set(value) = prefs.edit().putString(KEY_USERNAME, value.trim()).apply()
 
+    private val uiPrefs: SharedPreferences =
+        context.getSharedPreferences(UI_PREFS_NAME, Context.MODE_PRIVATE)
+
+    var themeMode: String
+        get() = uiPrefs.getString(KEY_THEME_MODE, "dark") ?: "dark"
+        set(value) = uiPrefs.edit().putString(KEY_THEME_MODE, value).apply()
+
+    fun loadAllDrafts(): Map<Long, String> {
+        val out = mutableMapOf<Long, String>()
+        for ((k, v) in uiPrefs.all) {
+            if (k.startsWith(DRAFT_PREFIX) && v is String && v.isNotBlank()) {
+                val cid = k.removePrefix(DRAFT_PREFIX).toLongOrNull() ?: continue
+                out[cid] = v
+            }
+        }
+        return out
+    }
+
+    fun setDraft(chatId: Long, text: String) {
+        val editor = uiPrefs.edit()
+        if (text.isBlank()) {
+            editor.remove("$DRAFT_PREFIX$chatId")
+        } else {
+            editor.putString("$DRAFT_PREFIX$chatId", text)
+        }
+        editor.apply()
+    }
+
+    fun clearDrafts() {
+        val editor = uiPrefs.edit()
+        uiPrefs.all.keys.filter { it.startsWith(DRAFT_PREFIX) }.forEach { editor.remove(it) }
+        editor.apply()
+    }
+
     fun clearAuth() {
         refreshToken = null
     }
@@ -52,9 +86,12 @@ class SessionStore(context: Context) {
     companion object {
         private const val PREFS_NAME = "vnutrset_secure_session"
         private const val PREFS_NAME_FALLBACK = "vnutrset_session_fallback"
+        private const val UI_PREFS_NAME = "vnutrset_ui_prefs"
         private const val KEY_SERVER_URL = "server_url"
         private const val KEY_REFRESH_TOKEN = "refresh_token"
         private const val KEY_USERNAME = "username"
+        private const val KEY_THEME_MODE = "theme_mode"
+        private const val DRAFT_PREFIX = "draft_"
         const val DEFAULT_SERVER_URL = "http://192.168.1.1:8080"
 
         fun normalizeUrl(raw: String): String {

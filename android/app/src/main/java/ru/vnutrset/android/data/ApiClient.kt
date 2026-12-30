@@ -273,6 +273,16 @@ class ApiClient(private val sessionStore: SessionStore) {
         authorizedText("DELETE", "/api/v1/chats/$chatId/avatar", null)
     }
 
+    suspend fun setChatNotifications(chatId: Long, enabled: Boolean) = withContext(Dispatchers.IO) {
+        val payload = AppJson.encodeToString(SetChatNotificationsRequest(enabled = enabled))
+        authorizedText("PUT", "/api/v1/chats/$chatId/notifications", payload)
+    }
+
+    suspend fun listChatFiles(chatId: Long, limit: Int = 60): List<MessageFileDto> =
+        withContext(Dispatchers.IO) {
+            AppJson.decodeFromString(authorizedText("GET", "/api/v1/chats/$chatId/files?limit=$limit", null))
+        }
+
     suspend fun uploadFile(
         chatId: Long,
         fileName: String,

@@ -229,6 +229,11 @@ data class SetChatMemberRoleRequest(
 )
 
 @Serializable
+data class SetChatNotificationsRequest(
+    val enabled: Boolean,
+)
+
+@Serializable
 data class AvatarUpdatedResponse(
     @SerialName("avatar_url") val avatarUrl: String? = null,
 )

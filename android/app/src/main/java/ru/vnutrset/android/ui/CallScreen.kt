@@ -226,7 +226,7 @@ fun CallScreen(
                 Icon(
                     if (state.callMuted) Icons.Default.MicOff else Icons.Default.Mic,
                     contentDescription = "Микрофон",
-                    tint = Color.White,
+                    tint = if (state.callMuted) Color.White else TextPrimary,
                 )
             }
             IconButton(
@@ -236,7 +236,11 @@ fun CallScreen(
                     .clip(CircleShape)
                     .background(if (state.callSpeaker) BrandBlue else SurfaceAlt),
             ) {
-                Icon(Icons.Default.VolumeUp, contentDescription = "Динамик", tint = Color.White)
+                Icon(
+                    Icons.Default.VolumeUp,
+                    contentDescription = "Динамик",
+                    tint = if (state.callSpeaker) Color.White else TextPrimary,
+                )
             }
             IconButton(
                 onClick = { chatOpen = true },
@@ -245,7 +249,7 @@ fun CallScreen(
                     .clip(CircleShape)
                     .background(SurfaceAlt),
             ) {
-                Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = "Чат звонка", tint = Color.White)
+                Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = "Чат звонка", tint = TextPrimary)
             }
             IconButton(
                 onClick = onLeave,

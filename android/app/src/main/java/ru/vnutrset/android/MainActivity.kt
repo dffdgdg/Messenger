@@ -44,8 +44,8 @@ class MainActivity : ComponentActivity() {
         consumeChatIntent(intent)
 
         setContent {
-            VnutrSetTheme {
-                val state by vm.state.collectAsState()
+            val state by vm.state.collectAsState()
+            VnutrSetTheme(themeMode = state.themeMode) {
                 val snackbar = remember { SnackbarHostState() }
 
                 LaunchedEffect(state.activeCall != null) {
@@ -95,6 +95,9 @@ class MainActivity : ComponentActivity() {
                                     onBack = vm::closeChat,
                                     onLoadOlder = { vm.loadOlderMessages(cid) },
                                     onSend = { text, replyId -> vm.sendMessage(cid, text, replyId) },
+                                    onDraftChange = { text -> vm.updateDraft(cid, text) },
+                                    onToggleNotifications = { vm.toggleChatNotifications(cid) },
+                                    onLoadFiles = { vm.loadChatFiles(cid) },
                                     onEditMessage = { mid, text -> vm.editMessage(cid, mid, text) },
                                     onDeleteMessage = { mid -> vm.deleteMessage(cid, mid) },
                                     onTyping = { vm.notifyTyping(cid) },
@@ -143,6 +146,7 @@ class MainActivity : ComponentActivity() {
                                     onRequestImage = vm::ensureImageLoaded,
                                     onUploadMyAvatar = vm::uploadMyAvatar,
                                     onDeleteMyAvatar = vm::deleteMyAvatar,
+                                    onSetTheme = vm::setThemeMode,
                                     onLogout = vm::logout,
                                 )
                             }

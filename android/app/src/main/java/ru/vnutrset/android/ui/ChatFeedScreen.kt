@@ -50,11 +50,15 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PersonRemove
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Poll
 import androidx.compose.material.icons.filled.PushPin
@@ -67,6 +71,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -129,6 +134,9 @@ fun ChatFeedScreen(
     onBack: () -> Unit,
     onLoadOlder: () -> Unit,
     onSend: (String, Long?) -> Unit,
+    onDraftChange: (String) -> Unit,
+    onToggleNotifications: () -> Unit,
+    onLoadFiles: () -> Unit,
     onEditMessage: (Long, String) -> Unit,
     onDeleteMessage: (Long) -> Unit,
     onTyping: () -> Unit,
@@ -179,7 +187,7 @@ fun ChatFeedScreen(
     val listState = rememberLazyListState()
     val clipboard = LocalClipboardManager.current
 
-    var draft by remember(chatId) { mutableStateOf("") }
+    var draft by remember(chatId) { mutableStateOf(state.draftsByChat[chatId].orEmpty()) }
     var replyTo by remember(chatId) { mutableStateOf<MessageDto?>(null) }
     var editingMsg by remember(chatId) { mutableStateOf<MessageDto?>(null) }
     var menuMsg by remember { mutableStateOf<MessageDto?>(null) }
@@ -190,6 +198,7 @@ fun ChatFeedScreen(
     var forwardMsg by remember { mutableStateOf<MessageDto?>(null) }
     var createPollOpen by remember { mutableStateOf(false) }
     var membersSheetOpen by remember(chatId) { mutableStateOf(false) }
+    var filesSheetOpen by remember(chatId) { mutableStateOf(false) }
     var groupSettingsOpen by remember { mutableStateOf(false) }
     var addMemberOpen by remember { mutableStateOf(false) }
     var confirmLeaveOpen by remember { mutableStateOf(false) }
@@ -220,13 +229,9 @@ fun ChatFeedScreen(
                 title = {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = if (isGroup) {
-                            Modifier.clickable {
-                                membersSheetOpen = true
-                                onLoadMembers()
-                            }
-                        } else {
-                            Modifier
+                        modifier = Modifier.clickable {
+                            membersSheetOpen = true
+                            if (isGroup) onLoadMembers()
                         },
                     ) {
                         AvatarBadge(
@@ -248,7 +253,7 @@ fun ChatFeedScreen(
                             val sub = typingSubtitle ?: when {
                                 isGroup && members.isNotEmpty() -> "${members.size} участн. · нажмите"
                                 isGroup -> "Участники и настройки"
-                                else -> null
+                                else -> "Файлы и уведомления"
                             }
                             if (sub != null) {
                                 Text(
@@ -317,7 +322,7 @@ fun ChatFeedScreen(
                         TextButton(
                             onClick = {
                                 editingMsg = null
-                                draft = ""
+                                draft = state.draftsByChat[chatId].orEmpty()
                             },
                         ) { Text("×") }
                     }
@@ -408,6 +413,7 @@ fun ChatFeedScreen(
                             value = draft,
                             onValueChange = {
                                 draft = it
+                                if (editingMsg == null) onDraftChange(it)
                                 if (it.isNotBlank()) onTyping()
                             },
                             placeholder = { Text(if (editingMsg != null) "Новый текст…" else "Сообщение…") },
@@ -422,11 +428,13 @@ fun ChatFeedScreen(
                                     if (em != null) {
                                         onEditMessage(em.id, draft)
                                         editingMsg = null
+                                        draft = state.draftsByChat[chatId].orEmpty()
                                     } else {
                                         onSend(draft, replyTo?.id)
                                         replyTo = null
+                                        draft = ""
+                                        onDraftChange("")
                                     }
-                                    draft = ""
                                 },
                             ) {
                                 Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Отправить", tint = BrandBlue)
@@ -741,12 +749,13 @@ fun ChatFeedScreen(
     if (membersSheetOpen && chat != null) {
         val myId = state.currentUser?.id
         val sysAdmin = state.currentUser?.roles?.isAdmin == true
-        val canManageOwner = chat.myRole == "owner" || sysAdmin
-        val canAddMembers = canManageOwner || chat.myRole == "admin" || chat.permissions.allowMembersAdd
+        val canManageOwner = isGroup && (chat.myRole == "owner" || sysAdmin)
+        val canAddMembers = isGroup && (canManageOwner || chat.myRole == "admin" || chat.permissions.allowMembersAdd)
         val typeLabel = when (chat.chatType) {
             "department" -> "Чат отдела"
             "department_heads" -> "Чат руководителей"
-            else -> "Группа"
+            "group" -> "Группа"
+            else -> if (chat.isSavedMessages) "Избранное" else "Личный чат"
         }
         ModalBottomSheet(onDismissRequest = { membersSheetOpen = false }) {
             Column(
@@ -768,7 +777,7 @@ fun ChatFeedScreen(
                     ) {
                         AvatarBadge(
                             initials = title.take(2).uppercase(),
-                            avatarUrl = chat.avatarUrl,
+                            avatarUrl = headerAvatarUrl,
                             imageCache = state.imageCache,
                             onRequestImage = onRequestImage,
                             size = 56.dp,
@@ -778,7 +787,7 @@ fun ChatFeedScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         Text(
-                            text = "$typeLabel · ${members.size} участн.",
+                            text = if (isGroup) "$typeLabel · ${members.size} участн." else typeLabel,
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary,
                         )
@@ -805,7 +814,7 @@ fun ChatFeedScreen(
                             }
                         }
                     }
-                    if (canManageOwner || chat.myRole == "admin") {
+                    if (isGroup && (canManageOwner || chat.myRole == "admin")) {
                         IconButton(onClick = { groupSettingsOpen = true }) {
                             Icon(Icons.Default.Settings, contentDescription = "Настройки группы")
                         }
@@ -815,26 +824,59 @@ fun ChatFeedScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = 12.dp),
+                        .padding(bottom = 10.dp),
                 ) {
-                    if (canAddMembers) {
-                        Button(
-                            onClick = { addMemberOpen = true },
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Icon(Icons.Default.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Добавить")
-                        }
+                    OutlinedButton(
+                        onClick = onToggleNotifications,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(
+                            if (chat.notificationsEnabled) Icons.Default.Notifications else Icons.Default.NotificationsOff,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (chat.notificationsEnabled) "Звук вкл" else "Без звука")
                     }
-                    if (chat.chatType == "group") {
-                        OutlinedButton(
-                            onClick = { confirmLeaveOpen = true },
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Выйти")
+                    OutlinedButton(
+                        onClick = {
+                            membersSheetOpen = false
+                            filesSheetOpen = true
+                            onLoadFiles()
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Файлы")
+                    }
+                }
+                if (isGroup) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 12.dp),
+                    ) {
+                        if (canAddMembers) {
+                            Button(
+                                onClick = { addMemberOpen = true },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Default.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Добавить")
+                            }
+                        }
+                        if (chat.chatType == "group") {
+                            OutlinedButton(
+                                onClick = { confirmLeaveOpen = true },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Выйти")
+                            }
                         }
                     }
                 }
@@ -853,7 +895,7 @@ fun ChatFeedScreen(
                         Text("Удалить группу", color = DangerRed)
                     }
                 }
-                LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
+                if (isGroup) LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
                     items(members.sortedWith(compareBy({ roleRank(it.role) }, { it.userId })), key = { it.userId }) { m ->
                         val u = state.users[m.userId]
                         val roleText = when (m.role) {
@@ -1074,6 +1116,94 @@ fun ChatFeedScreen(
         )
     }
 
+    if (filesSheetOpen) {
+        var showPhotos by remember { mutableStateOf(true) }
+        val allFiles = state.filesByChat[chatId].orEmpty()
+        val shown = allFiles.filter { if (showPhotos) it.isImage else !it.isImage }
+        ModalBottomSheet(onDismissRequest = { filesSheetOpen = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 24.dp),
+            ) {
+                Text("Файлы и фото", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(selected = showPhotos, onClick = { showPhotos = true }, label = { Text("Фото") })
+                    FilterChip(selected = !showPhotos, onClick = { showPhotos = false }, label = { Text("Файлы") })
+                }
+                Spacer(Modifier.height(8.dp))
+                if (shown.isEmpty()) {
+                    Text(
+                        text = if (showPhotos) "В чате пока нет фото" else "В чате пока нет файлов",
+                        color = TextSecondary,
+                        modifier = Modifier.padding(vertical = 20.dp),
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.heightIn(max = 380.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(shown, key = { it.id }) { f ->
+                            if (f.isImage) {
+                                val bmp = state.imageCache[f.downloadUrl]
+                                LaunchedEffect(f.downloadUrl) { onRequestImage(f.downloadUrl) }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable { if (bmp != null) lightboxBmp = bmp else onOpenFile(f) }
+                                        .padding(4.dp),
+                                ) {
+                                    if (bmp != null) {
+                                        Image(
+                                            bitmap = bmp.asImageBitmap(),
+                                            contentDescription = f.fileName,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .size(56.dp)
+                                                .clip(RoundedCornerShape(8.dp)),
+                                        )
+                                    } else {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(56.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(SurfaceAlt),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(Icons.Default.PhotoLibrary, contentDescription = null, tint = TextSecondary)
+                                        }
+                                    }
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(f.fileName, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(
+                                            text = "${(f.sizeBytes / 1024L).coerceAtLeast(1)} КБ",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = TextSecondary,
+                                        )
+                                    }
+                                }
+                            } else {
+                                ListItem(
+                                    leadingContent = {
+                                        Icon(Icons.Default.Description, contentDescription = null, tint = BrandBlue)
+                                    },
+                                    headlineContent = { Text(f.fileName, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                    supportingContent = { Text("${(f.sizeBytes / 1024L).coerceAtLeast(1)} КБ") },
+                                    modifier = Modifier.clickable { onOpenFile(f) },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     lightboxBmp?.let { bmp ->
         ZoomImageDialog(bitmap = bmp, onDismiss = { lightboxBmp = null })
     }
@@ -1209,7 +1339,12 @@ private fun MessageBubble(
                             onLongClick = onOpenMenu,
                         ),
                 ) {
-            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+    val fg = if (isMine) Color.White else MaterialTheme.colorScheme.onSurface
+    val fgMuted = if (isMine) Color.White.copy(alpha = 0.78f) else MaterialTheme.colorScheme.onSurfaceVariant
+    val chipBg = if (isMine) Color.Black.copy(alpha = 0.18f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+    val trackBg = if (isMine) Color.White.copy(alpha = 0.30f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.20f)
+    val voteSelectedBg = if (isMine) Color.White.copy(alpha = 0.25f) else BrandBlue.copy(alpha = 0.18f)
+    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                 if (!isMine && msg.kind != "system") {
                     Text(
                         text = senderName,
@@ -1223,13 +1358,13 @@ private fun MessageBubble(
                         modifier = Modifier
                             .padding(vertical = 3.dp)
                             .clip(RoundedCornerShape(8.dp))
-                            .background(Color.Black.copy(alpha = 0.18f))
+                            .background(chipBg)
                             .padding(horizontal = 8.dp, vertical = 4.dp),
                     ) {
                         Text(
                             text = r.content?.take(64) ?: "Вложение",
                             style = MaterialTheme.typography.labelSmall,
-                            color = Color.White.copy(alpha = 0.85f),
+                            color = fgMuted,
                         )
                     }
                 }
@@ -1255,7 +1390,7 @@ private fun MessageBubble(
                             modifier = Modifier
                                 .padding(vertical = 3.dp)
                                 .clip(RoundedCornerShape(8.dp))
-                                .background(Color.Black.copy(alpha = 0.18f))
+                                .background(chipBg)
                                 .clickable { onOpenFile(f) }
                                 .padding(horizontal = 8.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1263,7 +1398,7 @@ private fun MessageBubble(
                             Text(
                                 text = "📎 ${f.fileName}",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = Color.White,
+                                color = fg,
                             )
                         }
                     }
@@ -1287,12 +1422,12 @@ private fun MessageBubble(
                             modifier = Modifier
                                 .size(36.dp)
                                 .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.22f)),
+                                .background(chipBg),
                         ) {
                             Icon(
                                 if (isThis && vp.playing) Icons.Default.Pause else Icons.Default.PlayArrow,
                                 contentDescription = "Воспроизвести",
-                                tint = Color.White,
+                                tint = fg,
                             )
                         }
                         Spacer(Modifier.width(8.dp))
@@ -1323,7 +1458,7 @@ private fun MessageBubble(
                                     val y = (size.height - barH) / 2f
                                     val played = isThis && (idx < playedBars || (idx == playedBars && progress > 0f))
                                     drawRoundRect(
-                                        color = if (played) Color.White else Color.White.copy(alpha = 0.36f),
+                                        color = if (played) fg else trackBg,
                                         topLeft = Offset(x, y),
                                         size = Size(barW, barH),
                                         cornerRadius = CornerRadius(barW / 2f, barW / 2f),
@@ -1336,13 +1471,13 @@ private fun MessageBubble(
                             Text(
                                 text = "${durSec / 60}:${(durSec % 60).toString().padStart(2, '0')}",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = Color.White.copy(alpha = 0.85f),
+                                color = fgMuted,
                             )
                         }
                         Spacer(Modifier.width(6.dp))
                         TextButton(onClick = onCycleVoiceSpeed) {
                             val sp = if (vp.speed == 1f) "1×" else if (vp.speed == 1.5f) "1.5×" else "2×"
-                            Text(sp, color = Color.White, style = MaterialTheme.typography.labelSmall)
+                            Text(sp, color = fg, style = MaterialTheme.typography.labelSmall)
                         }
                     }
                 }
@@ -1364,7 +1499,7 @@ private fun MessageBubble(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(8.dp))
-                                    .background(if (voted) Color.White.copy(alpha = 0.25f) else Color.Black.copy(alpha = 0.2f))
+                                    .background(if (voted) voteSelectedBg else chipBg)
                                     .clickable { onVotePoll(poll, opt.id) }
                                     .padding(horizontal = 10.dp, vertical = 6.dp),
                             ) {
@@ -1372,28 +1507,28 @@ private fun MessageBubble(
                                     Text(
                                         text = (if (voted) "✓ " else "") + opt.text,
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = Color.White,
+                                        color = fg,
                                         modifier = Modifier.weight(1f),
                                     )
                                     Text(
                                         text = "$pct% (${opt.votesCount})",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = Color.White.copy(alpha = 0.85f),
+                                        color = fgMuted,
                                     )
                                 }
                                 Spacer(Modifier.height(3.dp))
                                 LinearProgressIndicator(
                                     progress = { (pct / 100f).coerceIn(0f, 1f) },
                                     modifier = Modifier.fillMaxWidth(),
-                                    color = Color.White,
-                                    trackColor = Color.White.copy(alpha = 0.25f),
+                                    color = fg,
+                                    trackColor = trackBg,
                                 )
                             }
                         }
                         Text(
                             text = "Голосов: ${poll.totalVotes}" + if (poll.isAnonymous) " · анонимный" else "",
                             style = MaterialTheme.typography.labelSmall,
-                            color = Color.White.copy(alpha = 0.78f),
+                            color = fgMuted,
                         )
                     }
                 }
@@ -1403,7 +1538,7 @@ private fun MessageBubble(
                     Text(
                         text = msg.content,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = Color.White,
+                        color = fg,
                     )
                 }
                 val time = msg.createdAt.substringAfter("T").take(5)
@@ -1411,7 +1546,7 @@ private fun MessageBubble(
                     Text(
                         text = time + if (msg.editedAt != null) " · ред." else "",
                         style = MaterialTheme.typography.labelSmall,
-                        color = Color.White.copy(alpha = 0.72f),
+                        color = fgMuted,
                         modifier = Modifier.align(Alignment.End),
                     )
                 }

@@ -31,6 +31,7 @@ import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -38,6 +39,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -104,6 +106,7 @@ fun ChatsScreen(
     onRequestImage: (String) -> Unit,
     onUploadMyAvatar: (Uri) -> Unit,
     onDeleteMyAvatar: () -> Unit,
+    onSetTheme: (String) -> Unit,
     onLogout: () -> Unit,
 ) {
     var tab by remember { mutableIntStateOf(0) }
@@ -429,6 +432,16 @@ fun ChatsScreen(
                             }
                         }
                     }
+                    Text("Тема", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("dark" to "Тёмная", "light" to "Светлая", "system" to "Система").forEach { (code, label) ->
+                            FilterChip(
+                                selected = state.themeMode == code,
+                                onClick = { onSetTheme(code) },
+                                label = { Text(label) },
+                            )
+                        }
+                    }
                     Column {
                         for (code in options) {
                             ListItem(
@@ -498,7 +511,9 @@ private fun ChatRow(
     val peer = chat.peerUserId?.let { state.users[it] }
     val peerOnline = peer?.isOnline ?: false
     val avatarUrl = chat.avatarUrl ?: peer?.avatarUrl
+    val draft = state.draftsByChat[chat.id]
     val preview = when {
+        !draft.isNullOrBlank() -> "Черновик: ${draft.replace('\n', ' ')}"
         chat.lastMessage == null -> "Нет сообщений"
         chat.lastMessage.isDeleted -> "Сообщение удалено"
         !chat.lastMessage.content.isNullOrBlank() -> chat.lastMessage.content
@@ -521,16 +536,28 @@ private fun ChatRow(
         )
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                text = title,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = title,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (!chat.notificationsEnabled) {
+                    Spacer(Modifier.width(4.dp))
+                    Icon(
+                        Icons.Default.NotificationsOff,
+                        contentDescription = "Без звука",
+                        tint = TextSecondary,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+            }
             Text(
                 text = preview,
                 style = MaterialTheme.typography.bodySmall,
-                color = TextSecondary,
+                color = if (!draft.isNullOrBlank()) DangerRed else TextSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )

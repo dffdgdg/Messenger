@@ -57,6 +57,7 @@ data class UiState(
     val wsConnected: Boolean = false,
     val serverUrl: String = SessionStore.DEFAULT_SERVER_URL,
     val username: String = "",
+    val themeMode: String = "dark",
     val currentUser: UserSummaryDto? = null,
     val users: Map<Long, UserSummaryDto> = emptyMap(),
     val chats: List<ChatDto> = emptyList(),
@@ -74,6 +75,8 @@ data class UiState(
     val globalSearchResults: List<GlobalSearchHitDto> = emptyList(),
     val pinnedByChat: Map<Long, List<MessageDto>> = emptyMap(),
     val membersByChat: Map<Long, List<ChatMemberDto>> = emptyMap(),
+    val filesByChat: Map<Long, List<MessageFileDto>> = emptyMap(),
+    val draftsByChat: Map<Long, String> = emptyMap(),
     val callHistory: List<CallHistoryItemDto> = emptyList(),
     val callChatMessages: List<CallChatMessageDto> = emptyList(),
     val activeCallChat: CallStateDto? = null,
@@ -117,6 +120,8 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
         UiState(
             serverUrl = sessionStore.serverUrl,
             username = sessionStore.lastUsername,
+            themeMode = sessionStore.themeMode,
+            draftsByChat = sessionStore.loadAllDrafts(),
         ),
     )
     val state: StateFlow<UiState> = _state
@@ -1057,6 +1062,55 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun setThemeMode(mode: String) {
+        val clean = if (mode == "light" || mode == "system") mode else "dark"
+        sessionStore.themeMode = clean
+        _state.update { it.copy(themeMode = clean) }
+    }
+
+    fun updateDraft(chatId: Long, text: String) {
+        sessionStore.setDraft(chatId, text)
+        _state.update { st ->
+            val next = if (text.isBlank()) st.draftsByChat - chatId else st.draftsByChat + (chatId to text)
+            st.copy(draftsByChat = next)
+        }
+    }
+
+    fun toggleChatNotifications(chatId: Long) {
+        val cur = _state.value.chats.find { it.id == chatId } ?: return
+        val nextEnabled = !cur.notificationsEnabled
+        viewModelScope.launch {
+            runCatching { api.setChatNotifications(chatId, nextEnabled) }
+                .onSuccess {
+                    _state.update { st ->
+                        st.copy(
+                            chats = st.chats.map {
+                                if (it.id == chatId) it.copy(notificationsEnabled = nextEnabled) else it
+                            },
+                            error = if (nextEnabled) "Уведомления включены" else "Уведомления отключены",
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(error = err.message ?: "Не удалось изменить уведомления") }
+                }
+        }
+    }
+
+    fun loadChatFiles(chatId: Long) {
+        viewModelScope.launch {
+            runCatching { api.listChatFiles(chatId, limit = 60) }
+                .onSuccess { files ->
+                    _state.update { st ->
+                        st.copy(filesByChat = st.filesByChat + (chatId to files))
+                    }
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(error = err.message ?: "Не удалось загрузить файлы") }
+                }
+        }
+    }
+
     fun clearError() {
         _state.update { it.copy(error = null) }
     }
@@ -1069,6 +1123,7 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
         screenReceiver.stop()
         wsClient.stop()
         inFlightOrFailedImages.clear()
+        sessionStore.clearDrafts()
         MessengerService.clearAllMessageNotifications(getApplication())
         MessengerService.stop(getApplication())
         viewModelScope.launch {
@@ -1077,6 +1132,7 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
                 initialized = true,
                 serverUrl = sessionStore.serverUrl,
                 username = sessionStore.lastUsername,
+                themeMode = sessionStore.themeMode,
             )
         }
     }
@@ -1095,9 +1151,11 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
                 val fromOther = ev.message.senderId != st.currentUser?.id
                 if (fromOther && st.selectedChatId != ev.message.chatId) {
                     val chat = st.chats.find { it.id == ev.message.chatId }
-                    val title = chat?.title(st.users) ?: "Новое сообщение"
-                    val body = ev.message.content ?: "Вложение"
-                    MessengerService.notifyMessage(getApplication(), ev.message.chatId, title, body)
+                    if (chat?.notificationsEnabled != false) {
+                        val title = chat?.title(st.users) ?: "Новое сообщение"
+                        val body = ev.message.content ?: "Вложение"
+                        MessengerService.notifyMessage(getApplication(), ev.message.chatId, title, body)
+                    }
                 } else if (st.selectedChatId == ev.message.chatId) {
                     viewModelScope.launch { api.markRead(ev.message.chatId, ev.message.id) }
                 }

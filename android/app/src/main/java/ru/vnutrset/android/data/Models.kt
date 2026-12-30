@@ -1,0 +1,247 @@
+package ru.vnutrset.android.data
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+
+val AppJson = Json {
+    ignoreUnknownKeys = true
+    encodeDefaults = true
+    explicitNulls = false
+}
+
+@Serializable
+data class LoginRequest(
+    val username: String,
+    val password: String,
+)
+
+@Serializable
+data class UserRolesDto(
+    @SerialName("is_admin") val isAdmin: Boolean = false,
+    @SerialName("is_department_head") val isDepartmentHead: Boolean = false,
+)
+
+@Serializable
+data class UserSummaryDto(
+    val id: Long,
+    val username: String,
+    val surname: String? = null,
+    val name: String? = null,
+    val midname: String? = null,
+    @SerialName("department_id") val departmentId: Long? = null,
+    @SerialName("avatar_url") val avatarUrl: String? = null,
+    @SerialName("status_type") val statusType: String = "available",
+    @SerialName("is_online") val isOnline: Boolean = false,
+    @SerialName("is_banned") val isBanned: Boolean = false,
+    val roles: UserRolesDto = UserRolesDto(),
+) {
+    fun displayName(): String {
+        val parts = listOfNotNull(surname, name).map { it.trim() }.filter { it.isNotEmpty() }
+        return if (parts.isNotEmpty()) parts.joinToString(" ") else "@$username"
+    }
+
+    fun initials(): String {
+        val s = surname?.trim()?.firstOrNull()
+        val n = name?.trim()?.firstOrNull()
+        return when {
+            s != null && n != null -> "$s$n".uppercase()
+            s != null -> s.uppercase()
+            n != null -> n.uppercase()
+            else -> username.take(2).uppercase()
+        }
+    }
+}
+
+@Serializable
+data class AuthTokenResponse(
+    @SerialName("access_token") val accessToken: String,
+    @SerialName("expires_at") val expiresAt: String,
+    val user: UserSummaryDto,
+)
+
+@Serializable
+data class WsTicketResponse(
+    val ticket: String,
+    @SerialName("expires_at") val expiresAt: String,
+)
+
+@Serializable
+data class MessagePreviewDto(
+    val id: Long,
+    val kind: String = "text",
+    @SerialName("sender_id") val senderId: Long? = null,
+    val content: String? = null,
+    @SerialName("is_deleted") val isDeleted: Boolean = false,
+    @SerialName("created_at") val createdAt: String = "",
+)
+
+@Serializable
+data class MessageFileDto(
+    val id: Long,
+    @SerialName("file_name") val fileName: String,
+    @SerialName("content_type") val contentType: String,
+    @SerialName("size_bytes") val sizeBytes: Long,
+    val width: Int? = null,
+    val height: Int? = null,
+    @SerialName("download_url") val downloadUrl: String,
+) {
+    val isImage: Boolean get() = contentType.startsWith("image/")
+}
+
+@Serializable
+data class VoiceMessageDto(
+    @SerialName("mime_type") val mimeType: String,
+    @SerialName("duration_ms") val durationMs: Int,
+    @SerialName("size_bytes") val sizeBytes: Long,
+    @SerialName("download_url") val downloadUrl: String,
+)
+
+@Serializable
+data class MessageReactionDto(
+    val emoji: String,
+    val count: Long,
+    @SerialName("user_ids") val userIds: List<Long> = emptyList(),
+)
+
+@Serializable
+data class MessageDto(
+    val id: Long,
+    @SerialName("chat_id") val chatId: Long,
+    val kind: String = "text",
+    @SerialName("sender_id") val senderId: Long? = null,
+    val content: String? = null,
+    @SerialName("reply_to") val replyTo: MessagePreviewDto? = null,
+    @SerialName("is_deleted") val isDeleted: Boolean = false,
+    @SerialName("created_at") val createdAt: String = "",
+    @SerialName("edited_at") val editedAt: String? = null,
+    val files: List<MessageFileDto> = emptyList(),
+    val voice: VoiceMessageDto? = null,
+    val reactions: List<MessageReactionDto> = emptyList(),
+)
+
+@Serializable
+data class MessagePageDto(
+    val items: List<MessageDto> = emptyList(),
+    @SerialName("has_older") val hasOlder: Boolean = false,
+    @SerialName("has_newer") val hasNewer: Boolean = false,
+)
+
+@Serializable
+data class SendMessageRequest(
+    @SerialName("client_nonce") val clientNonce: String,
+    val content: String? = null,
+    @SerialName("reply_to_message_id") val replyToMessageId: Long? = null,
+    @SerialName("is_silent") val isSilent: Boolean = false,
+    @SerialName("upload_tokens") val uploadTokens: List<String> = emptyList(),
+)
+
+@Serializable
+data class ToggleReactionRequest(
+    val emoji: String,
+)
+
+@Serializable
+data class MarkReadRequest(
+    @SerialName("last_read_message_id") val lastReadMessageId: Long,
+)
+
+@Serializable
+data class ChatPermissionsDto(
+    @SerialName("allow_members_send") val allowMembersSend: Boolean = true,
+)
+
+@Serializable
+data class ChatDto(
+    val id: Long,
+    @SerialName("chat_type") val chatType: String = "direct",
+    val name: String? = null,
+    @SerialName("avatar_url") val avatarUrl: String? = null,
+    @SerialName("last_message") val lastMessage: MessagePreviewDto? = null,
+    @SerialName("unread_count") val unreadCount: Long = 0,
+    @SerialName("notifications_enabled") val notificationsEnabled: Boolean = true,
+    @SerialName("peer_user_id") val peerUserId: Long? = null,
+    val permissions: ChatPermissionsDto = ChatPermissionsDto(),
+    @SerialName("is_saved_messages") val isSavedMessages: Boolean = false,
+) {
+    fun title(users: Map<Long, UserSummaryDto>): String = when {
+        isSavedMessages -> "Избранное"
+        !name.isNullOrBlank() -> name
+        peerUserId != null -> users[peerUserId]?.displayName() ?: "Диалог #$peerUserId"
+        else -> "Чат #$id"
+    }
+}
+
+@Serializable
+data class CallStateDto(
+    @SerialName("call_id") val callId: String,
+    @SerialName("chat_id") val chatId: Long,
+    val status: String = "active",
+    @SerialName("initiator_id") val initiatorId: Long,
+    @SerialName("started_at") val startedAt: String = "",
+    @SerialName("participant_ids") val participantIds: List<Long> = emptyList(),
+    @SerialName("muted_user_ids") val mutedUserIds: List<Long> = emptyList(),
+)
+
+@Serializable
+data class CallEndedDto(
+    @SerialName("call_id") val callId: String,
+    @SerialName("chat_id") val chatId: Long,
+    val reason: String = "ended",
+    @SerialName("ended_at") val endedAt: String = "",
+)
+
+@Serializable
+data class CallJoinCredentialsDto(
+    @SerialName("call_id") val callId: String,
+    @SerialName("room_name") val roomName: String = "",
+    @SerialName("sfu_url") val sfuUrl: String = "",
+)
+
+@Serializable
+data class CallPresentationDto(
+    @SerialName("presenter_id") val presenterId: Long,
+    val kind: PresentationKind,
+    @SerialName("started_at") val startedAt: String = "",
+    @SerialName("expires_at") val expiresAt: String? = null,
+)
+
+sealed interface PresentationKind {
+    data object Screen : PresentationKind
+    data object Whiteboard : PresentationKind
+    data class Kanban(val departmentId: Long) : PresentationKind
+    data class Timer(val remainingSecs: Int, val running: Boolean) : PresentationKind
+    data class Poker(val topic: String, val revealed: Boolean) : PresentationKind
+    data class Other(val raw: String) : PresentationKind
+}
+
+sealed interface ServerEvent {
+    data class Hello(val userId: Long) : ServerEvent
+    data class MessageCreated(val message: MessageDto) : ServerEvent
+    data class MessageUpdated(val message: MessageDto) : ServerEvent
+    data class MessageDeleted(val chatId: Long, val messageId: Long) : ServerEvent
+    data class MessageReactionsUpdated(
+        val chatId: Long,
+        val messageId: Long,
+        val reactions: List<MessageReactionDto>,
+    ) : ServerEvent
+    data class UnreadCountUpdated(val chatId: Long, val unreadCount: Long) : ServerEvent
+    data class PresenceChanged(val userId: Long, val isOnline: Boolean) : ServerEvent
+    data class ChatUpdated(val chat: ChatDto) : ServerEvent
+    data class ChatRemoved(val chatId: Long) : ServerEvent
+    data class CallInvited(val state: CallStateDto) : ServerEvent
+    data class CallStateUpdated(val state: CallStateDto) : ServerEvent
+    data class CallEnded(val ended: CallEndedDto) : ServerEvent
+    data class CallParticipantState(
+        val callId: String,
+        val userId: Long,
+        val isMuted: Boolean,
+        val isSpeaking: Boolean,
+    ) : ServerEvent
+    data class CallPresentationUpdated(
+        val callId: String,
+        val presentation: CallPresentationDto?,
+    ) : ServerEvent
+    data object Disconnected : ServerEvent
+    data object Connected : ServerEvent
+}

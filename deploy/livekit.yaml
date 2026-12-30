@@ -1,0 +1,21 @@
+port: 7880
+rtc:
+  tcp_port: 7881
+  port_range_start: 50000
+  port_range_end: 50200
+  use_external_ip: false
+  node_ip: 127.0.0.1
+
+# Note: for multi-node production, configure redis with password:
+# redis:
+#   address: redis:6379
+#   password: <REDIS_PASSWORD>
+
+room:
+  auto_create: false
+  empty_timeout: 300
+  max_participants: 200
+
+logging:
+  level: info
+  json: true

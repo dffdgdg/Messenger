@@ -1,0 +1,11 @@
+[package]
+name = "messenger-domain"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+# Intentionally zero external dependencies: pure domain logic only.
+
+[lints]
+workspace = true

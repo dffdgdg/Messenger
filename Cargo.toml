@@ -1,0 +1,84 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/protocol",
+    "crates/domain",
+    "crates/server-app",
+    "crates/server-infra",
+    "crates/server-api",
+    "crates/media-engine",
+    "crates/client-core",
+    "crates/desktop",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+# Internal crates
+messenger-protocol = { path = "crates/protocol" }
+messenger-domain = { path = "crates/domain" }
+messenger-server-app = { path = "crates/server-app" }
+messenger-server-infra = { path = "crates/server-infra" }
+messenger-client-core = { path = "crates/client-core" }
+
+# Serialization & types
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+chrono = { version = "0.4", features = ["serde"] }
+time = "0.3"
+uuid = { version = "1", features = ["v4", "serde"] }
+futures-util = "0.3"
+
+# Async & HTTP
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "sync", "time", "fs", "io-util"] }
+tokio-util = { version = "0.7", features = ["io"] }
+tokio-tungstenite = { version = "0.29", features = ["rustls-tls-webpki-roots"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream", "multipart"] }
+url = "2.5"
+axum = { version = "0.8", features = ["ws", "multipart"] }
+axum-extra = { version = "0.10", features = ["cookie"] }
+tower-http = { version = "0.6", features = ["cors", "trace", "request-id", "set-header"] }
+
+# Storage & cache
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "postgres", "sqlite", "chrono", "uuid", "macros", "migrate"] }
+redis = { version = "0.29", default-features = false, features = ["tokio-comp", "connection-manager"] }
+
+# Security, media & auth
+argon2 = "0.5"
+jsonwebtoken = "9"
+sha2 = "0.10"
+sha1 = "0.10"
+hmac = "0.12"
+base64 = "0.22"
+infer = "0.19"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+
+# Desktop UI
+iced = { version = "0.14", features = ["tokio", "image", "canvas"] }
+
+# Observability
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "warn"
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = 0

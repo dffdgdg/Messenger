@@ -1,0 +1,110 @@
+name: Android APK Build & Release
+
+on:
+  push:
+    branches:
+      - RUST
+    paths:
+      - "android/**"
+      - ".github/workflows/android-apk.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout RUST branch
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
+      - name: Decode release keystore (optional secret)
+        id: signing
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASS" ]; then
+            echo "$KEYSTORE_B64" | base64 --decode > "${RUNNER_TEMP}/release.jks"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "ANDROID_KEYSTORE_PATH=${RUNNER_TEMP}/release.jks" >> "$GITHUB_ENV"
+            echo "ANDROID_KEYSTORE_PASSWORD=${KEYSTORE_PASS}" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=${KEY_ALIAS}" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_PASSWORD=${KEY_PASS}" >> "$GITHUB_ENV"
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Cache Android debug keystore for consistent updates
+        if: ${{ steps.signing.outputs.signed != 'true' }}
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: vnutrset-debug-keystore-v1
+
+      - name: Build Android APK
+        working-directory: android
+        run: |
+          VC="${{ github.run_number }}"
+          VN="0.1.${{ github.run_number }}"
+          if [ "${{ steps.signing.outputs.signed }}" = "true" ]; then
+            gradle --no-daemon assembleRelease -PversionCode="$VC" -PversionName="$VN"
+            cp app/build/outputs/apk/release/app-release.apk "${RUNNER_TEMP}/vnutrset-android.apk"
+          else
+            gradle --no-daemon assembleDebug -PversionCode="$VC" -PversionName="$VN"
+            cp app/build/outputs/apk/debug/app-debug.apk "${RUNNER_TEMP}/vnutrset-android.apk"
+          fi
+
+      - name: Generate update manifest (version.json)
+        run: |
+          cat > "${RUNNER_TEMP}/version.json" <<EOF
+          {
+            "version_code": ${{ github.run_number }},
+            "version_name": "0.1.${{ github.run_number }}",
+            "apk_url": "https://github.com/${{ github.repository }}/releases/download/android-latest/vnutrset-android.apk",
+            "notes": "Автосборка ветки RUST (#${{ github.run_number }}, commit ${GITHUB_SHA::7})"
+          }
+          EOF
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vnutrset-android-${{ github.run_number }}
+          path: |
+            ${{ runner.temp }}/vnutrset-android.apk
+            ${{ runner.temp }}/version.json
+
+      - name: Publish rolling GitHub Release (android-latest)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view android-latest >/dev/null 2>&1; then
+            gh release upload android-latest \
+              "${RUNNER_TEMP}/vnutrset-android.apk" \
+              "${RUNNER_TEMP}/version.json" \
+              --clobber
+            gh release edit android-latest \
+              --title "ВнутрьСеть Android v0.1.${{ github.run_number }}" \
+              --notes "Актуальная сборка Android-клиента из ветки RUST (run #${{ github.run_number }}, commit ${GITHUB_SHA::7})."
+          else
+            gh release create android-latest \
+              "${RUNNER_TEMP}/vnutrset-android.apk" \
+              "${RUNNER_TEMP}/version.json" \
+              --target "${GITHUB_SHA}" \
+              --title "ВнутрьСеть Android v0.1.${{ github.run_number }}" \
+              --notes "Актуальная сборка Android-клиента из ветки RUST (run #${{ github.run_number }}, commit ${GITHUB_SHA::7})."
+          fi

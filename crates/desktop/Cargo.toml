@@ -1,0 +1,31 @@
+[package]
+name = "messenger-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "messenger-desktop"
+path = "src/main.rs"
+
+[dependencies]
+ab_glyph = "0.2.33"
+chrono.workspace = true
+iced.workspace = true
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg"] }
+messenger-client-core.workspace = true
+messenger-media-engine = { path = "../media-engine" }
+messenger-protocol.workspace = true
+opus-pure = "0.2.7"
+rfd = { version = "0.18.0", default-features = false }
+rodio = { version = "0.23.0", default-features = false, features = ["playback"] }
+serde.workspace = true
+serde_json.workspace = true
+tiny-skia = "0.11.4"
+tokio.workspace = true
+tray-icon = { version = "0.29.0", default-features = false }
+uuid.workspace = true
+xcap = { version = "0.9", features = ["wgc"] }
+
+[lints]
+workspace = true

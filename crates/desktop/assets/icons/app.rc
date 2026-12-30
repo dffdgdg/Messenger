@@ -1,0 +1,35 @@
+#include <winver.h>
+
+1 ICON "app.ico"
+#ifdef INCLUDE_APP_MANIFEST
+1 24 "app.manifest"
+#endif
+
+1 VERSIONINFO
+FILEVERSION @VER_MAJOR@,@VER_MINOR@,@VER_PATCH@,0
+PRODUCTVERSION @VER_MAJOR@,@VER_MINOR@,@VER_PATCH@,0
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+FILESUBTYPE VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "VnutrSet\0"
+            VALUE "FileDescription", "ВнутрьСеть — корпоративный мессенджер\0"
+            VALUE "FileVersion", "@VER_STR@.0\0"
+            VALUE "InternalName", "messenger-desktop\0"
+            VALUE "LegalCopyright", "MIT License\0"
+            VALUE "OriginalFilename", "messenger-desktop.exe\0"
+            VALUE "ProductName", "ВнутрьСеть\0"
+            VALUE "ProductVersion", "@VER_STR@\0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

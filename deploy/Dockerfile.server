@@ -1,0 +1,36 @@
+# syntax=docker/dockerfile:1.7
+FROM rust:1.101-slim-bookworm AS builder
+WORKDIR /src
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    pkg-config \
+    libssl-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+COPY crates ./crates
+
+RUN cargo build --release --locked --bin messenger-server-api --bin create_admin
+
+FROM debian:bookworm-slim AS runtime
+WORKDIR /app
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    curl \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 1001 appgroup \
+    && useradd --uid 1001 --gid appgroup --shell /usr/sbin/nologin --no-create-home appuser \
+    && mkdir -p /app/uploads \
+    && chown -R appuser:appgroup /app
+
+COPY --from=builder --chown=appuser:appgroup /src/target/release/messenger-server-api /usr/local/bin/messenger-server-api
+COPY --from=builder --chown=appuser:appgroup /src/target/release/create_admin /usr/local/bin/create_admin
+
+USER appuser
+EXPOSE 8080
+
+HEALTHCHECK --interval=15s --timeout=3s --start-period=5s --retries=3 \
+    CMD curl -fsS http://127.0.0.1:8080/health || exit 1
+
+ENTRYPOINT ["/usr/local/bin/messenger-server-api"]

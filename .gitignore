@@ -1,0 +1,25 @@
+/target
+/dist
+**/*.rs.bk
+.env
+.env.*
+!.env.example
+start_clients.local.bat
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.log
+/uploads/
+/data/
+.DS_Store
+Thumbs.db
+
+# Android build artifacts & signing keys
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+*.jks
+*.keystore
+*.apk
+*.aab

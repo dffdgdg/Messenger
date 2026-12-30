@@ -1,0 +1,395 @@
+package ru.vnutrset.android.data
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import java.io.IOException
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+
+/**
+ * REST client matching `crates/server-api` v1 routes with single-flight refresh via
+ * the `messenger_refresh` cookie stored securely in [SessionStore].
+ */
+class ApiClient(private val sessionStore: SessionStore) {
+    val http: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .writeTimeout(20, TimeUnit.SECONDS)
+        .build()
+
+    private val mediaClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .build()
+
+    private val jsonType = "application/json; charset=utf-8".toMediaType()
+    private val refreshLock = Any()
+
+    @Volatile
+    var accessToken: String? = null
+        private set
+
+    var baseUrl: String
+        get() = SessionStore.normalizeUrl(sessionStore.serverUrl)
+        set(value) {
+            sessionStore.serverUrl = value
+        }
+
+    fun wsBaseUrl(): String = baseUrl
+        .replaceFirst("https://", "wss://")
+        .replaceFirst("http://", "ws://")
+
+    suspend fun login(username: String, password: String): AuthTokenResponse =
+        withContext(Dispatchers.IO) {
+            val body = AppJson.encodeToString(LoginRequest(username.trim(), password))
+                .toRequestBody(jsonType)
+            val req = Request.Builder()
+                .url("$baseUrl/api/v1/auth/login")
+                .post(body)
+                .build()
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) throw apiError(resp, "Неверный логин или пароль")
+                captureRefreshCookie(resp)
+                val auth = AppJson.decodeFromString<AuthTokenResponse>(resp.body?.string().orEmpty())
+                accessToken = auth.accessToken
+                sessionStore.lastUsername = auth.user.username
+                auth
+            }
+        }
+
+    suspend fun refreshSession(): AuthTokenResponse = withContext(Dispatchers.IO) {
+        val prev = accessToken
+        synchronized(refreshLock) {
+            // If another thread already refreshed, reuse its token.
+            if (accessToken != null && accessToken != prev) {
+                val me = fetchMeLocked(accessToken!!)
+                return@withContext AuthTokenResponse(accessToken!!, "", me)
+            }
+            val refresh = sessionStore.refreshToken
+                ?: throw IOException("Нет сохранённой сессии")
+            val req = Request.Builder()
+                .url("$baseUrl/api/v1/auth/refresh")
+                .header("Cookie", "$REFRESH_COOKIE_NAME=$refresh")
+                .post("".toRequestBody(null))
+                .build()
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    accessToken = null
+                    sessionStore.clearAuth()
+                    throw apiError(resp, "Сессия истекла — войдите снова")
+                }
+                captureRefreshCookie(resp)
+                val auth = AppJson.decodeFromString<AuthTokenResponse>(resp.body?.string().orEmpty())
+                accessToken = auth.accessToken
+                auth
+            }
+        }
+    }
+
+    suspend fun logout() = withContext(Dispatchers.IO) {
+        val refresh = sessionStore.refreshToken
+        val reqBuilder = Request.Builder()
+            .url("$baseUrl/api/v1/auth/logout")
+            .post("".toRequestBody(null))
+        if (!refresh.isNullOrBlank()) {
+            reqBuilder.header("Cookie", "$REFRESH_COOKIE_NAME=$refresh")
+        }
+        accessToken?.let { reqBuilder.header("Authorization", "Bearer $it") }
+        runCatching { http.newCall(reqBuilder.build()).execute().close() }
+        accessToken = null
+        sessionStore.clearAuth()
+    }
+
+    suspend fun issueWsTicket(): String = withContext(Dispatchers.IO) {
+        val raw = authorizedText("POST", "/api/v1/auth/ws-ticket", null)
+        AppJson.decodeFromString<WsTicketResponse>(raw).ticket
+    }
+
+    suspend fun listUsers(): List<UserSummaryDto> = withContext(Dispatchers.IO) {
+        AppJson.decodeFromString(authorizedText("GET", "/api/v1/users", null))
+    }
+
+    suspend fun listChats(): List<ChatDto> = withContext(Dispatchers.IO) {
+        AppJson.decodeFromString(authorizedText("GET", "/api/v1/chats", null))
+    }
+
+    suspend fun listMessages(chatId: Long, beforeId: Long? = null, limit: Int = 40): MessagePageDto =
+        withContext(Dispatchers.IO) {
+            val suffix = buildString {
+                append("/api/v1/chats/$chatId/messages?limit=$limit")
+                if (beforeId != null) append("&before=$beforeId")
+            }
+            AppJson.decodeFromString(authorizedText("GET", suffix, null))
+        }
+
+    suspend fun sendMessage(
+        chatId: Long,
+        content: String,
+        replyToId: Long? = null,
+    ): MessageDto = withContext(Dispatchers.IO) {
+        val payload = AppJson.encodeToString(
+            SendMessageRequest(
+                clientNonce = UUID.randomUUID().toString(),
+                content = content.trim(),
+                replyToMessageId = replyToId,
+            ),
+        )
+        val raw = authorizedText("POST", "/api/v1/chats/$chatId/messages", payload)
+        AppJson.decodeFromString(raw)
+    }
+
+    suspend fun markRead(chatId: Long, lastMessageId: Long) = withContext(Dispatchers.IO) {
+        val payload = AppJson.encodeToString(MarkReadRequest(lastMessageId))
+        runCatching { authorizedText("POST", "/api/v1/chats/$chatId/read", payload) }
+    }
+
+    suspend fun toggleReaction(chatId: Long, messageId: Long, emoji: String) =
+        withContext(Dispatchers.IO) {
+            val payload = AppJson.encodeToString(ToggleReactionRequest(emoji))
+            authorizedText("POST", "/api/v1/chats/$chatId/messages/$messageId/reactions", payload)
+        }
+
+    suspend fun getActiveCall(chatId: Long): CallStateDto? = withContext(Dispatchers.IO) {
+        val raw = authorizedText("GET", "/api/v1/chats/$chatId/calls/active", null).trim()
+        if (raw.isEmpty() || raw == "null") null else AppJson.decodeFromString(raw)
+    }
+
+    suspend fun startCall(chatId: Long): CallJoinCredentialsDto = withContext(Dispatchers.IO) {
+        val raw = authorizedText("POST", "/api/v1/chats/$chatId/calls", "")
+        AppJson.decodeFromString(raw)
+    }
+
+    suspend fun joinCall(callId: String): CallJoinCredentialsDto = withContext(Dispatchers.IO) {
+        val raw = authorizedText("POST", "/api/v1/calls/$callId/join", "")
+        AppJson.decodeFromString(raw)
+    }
+
+    suspend fun leaveCall(callId: String) = withContext(Dispatchers.IO) {
+        runCatching { authorizedText("POST", "/api/v1/calls/$callId/leave", "") }
+    }
+
+    suspend fun endCall(callId: String) = withContext(Dispatchers.IO) {
+        runCatching { authorizedText("POST", "/api/v1/calls/$callId/end", "") }
+    }
+
+    suspend fun getPresentation(callId: String): CallPresentationDto? = withContext(Dispatchers.IO) {
+        val raw = authorizedText("GET", "/api/v1/calls/$callId/presentation", null).trim()
+        if (raw.isEmpty() || raw == "null") null else parsePresentation(AppJson.parseToJsonElement(raw).jsonObject)
+    }
+
+    suspend fun downloadAuthorized(relativeOrAbsoluteUrl: String): ByteArray =
+        withContext(Dispatchers.IO) {
+            val url = if (relativeOrAbsoluteUrl.startsWith("http")) {
+                relativeOrAbsoluteUrl
+            } else {
+                "$baseUrl$relativeOrAbsoluteUrl"
+            }
+            val token = accessToken ?: refreshSession().accessToken
+            val req = Request.Builder().url(url).header("Authorization", "Bearer $token").build()
+            mediaClient.newCall(req).execute().use { resp ->
+                if (resp.code == 401) {
+                    val next = refreshSession().accessToken
+                    val retry = Request.Builder().url(url).header("Authorization", "Bearer $next").build()
+                    mediaClient.newCall(retry).execute().use { r2 ->
+                        if (!r2.isSuccessful) throw apiError(r2, "Ошибка загрузки файла")
+                        return@withContext r2.body?.bytes() ?: ByteArray(0)
+                    }
+                }
+                if (!resp.isSuccessful) throw apiError(resp, "Ошибка загрузки файла")
+                resp.body?.bytes() ?: ByteArray(0)
+            }
+        }
+
+    private fun fetchMeLocked(token: String): UserSummaryDto {
+        val req = Request.Builder()
+            .url("$baseUrl/api/v1/auth/me")
+            .header("Authorization", "Bearer $token")
+            .get()
+            .build()
+        http.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) throw apiError(resp, "Не удалось загрузить профиль")
+            return AppJson.decodeFromString(resp.body?.string().orEmpty())
+        }
+    }
+
+    private fun authorizedText(method: String, path: String, jsonBody: String?): String {
+        val token = accessToken ?: throw IOException("Требуется авторизация")
+        executeOnce(method, path, jsonBody, token).use { resp ->
+            if (resp.code == 401) {
+                resp.close()
+                val refreshed = refreshTokenSync(token)
+                executeOnce(method, path, jsonBody, refreshed).use { r2 ->
+                    if (!r2.isSuccessful) throw apiError(r2, "Ошибка запроса (${r2.code})")
+                    return r2.body?.string().orEmpty()
+                }
+            }
+            if (!resp.isSuccessful) throw apiError(resp, "Ошибка запроса (${resp.code})")
+            return resp.body?.string().orEmpty()
+        }
+    }
+
+    private fun refreshTokenSync(failedToken: String): String {
+        synchronized(refreshLock) {
+            if (accessToken != null && accessToken != failedToken) return accessToken!!
+            val refresh = sessionStore.refreshToken ?: throw IOException("Сессия истекла")
+            val req = Request.Builder()
+                .url("$baseUrl/api/v1/auth/refresh")
+                .header("Cookie", "$REFRESH_COOKIE_NAME=$refresh")
+                .post("".toRequestBody(null))
+                .build()
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    accessToken = null
+                    sessionStore.clearAuth()
+                    throw apiError(resp, "Сессия истекла — войдите снова")
+                }
+                captureRefreshCookie(resp)
+                val auth = AppJson.decodeFromString<AuthTokenResponse>(resp.body?.string().orEmpty())
+                accessToken = auth.accessToken
+                return auth.accessToken
+            }
+        }
+    }
+
+    private fun executeOnce(method: String, path: String, jsonBody: String?, token: String): Response {
+        val body = when {
+            method == "GET" || method == "DELETE" -> null
+            jsonBody == null -> "".toRequestBody(null)
+            else -> jsonBody.toRequestBody(jsonType)
+        }
+        val req = Request.Builder()
+            .url("$baseUrl$path")
+            .header("Authorization", "Bearer $token")
+            .method(method, body)
+            .build()
+        return http.newCall(req).execute()
+    }
+
+    private fun captureRefreshCookie(resp: Response) {
+        val cookies = resp.headers("Set-Cookie")
+        for (header in cookies) {
+            if (header.startsWith("$REFRESH_COOKIE_NAME=")) {
+                val value = header.substringAfter("$REFRESH_COOKIE_NAME=").substringBefore(";").trim()
+                if (value.isNotEmpty()) {
+                    sessionStore.refreshToken = value
+                }
+            }
+        }
+    }
+
+    private fun apiError(resp: Response, fallback: String): IOException {
+        val body = runCatching { resp.body?.string().orEmpty() }.getOrDefault("")
+        val parsed = runCatching {
+            AppJson.parseToJsonElement(body).jsonObject["message"]?.jsonPrimitive?.content
+                ?: AppJson.parseToJsonElement(body).jsonObject["error"]?.jsonPrimitive?.content
+        }.getOrNull()
+        return IOException(parsed ?: "$fallback (HTTP ${resp.code})")
+    }
+
+    companion object {
+        private const val REFRESH_COOKIE_NAME = "messenger_refresh"
+
+        fun parsePresentation(obj: JsonObject): CallPresentationDto? {
+            val presenterId = obj["presenter_id"]?.jsonPrimitive?.longOrNull ?: return null
+            val kindObj = obj["kind"]?.jsonObject ?: return null
+            val kindStr = kindObj["kind"]?.jsonPrimitive?.content ?: "unknown"
+            val kind = when (kindStr) {
+                "screen" -> PresentationKind.Screen
+                "whiteboard" -> PresentationKind.Whiteboard
+                "kanban" -> PresentationKind.Kanban(kindObj["department_id"]?.jsonPrimitive?.longOrNull ?: 0L)
+                "timer" -> PresentationKind.Timer(
+                    remainingSecs = kindObj["remaining_secs"]?.jsonPrimitive?.intOrNull ?: 0,
+                    running = kindObj["running"]?.jsonPrimitive?.booleanOrNull ?: false,
+                )
+                "poker" -> PresentationKind.Poker(
+                    topic = kindObj["topic"]?.jsonPrimitive?.content ?: "",
+                    revealed = kindObj["revealed"]?.jsonPrimitive?.booleanOrNull ?: false,
+                )
+                else -> PresentationKind.Other(kindStr)
+            }
+            return CallPresentationDto(
+                presenterId = presenterId,
+                kind = kind,
+                startedAt = obj["started_at"]?.jsonPrimitive?.content ?: "",
+                expiresAt = obj["expires_at"]?.jsonPrimitive?.content,
+            )
+        }
+
+        fun parseServerEvent(raw: String): ServerEvent? = runCatching {
+            val obj = AppJson.parseToJsonElement(raw).jsonObject
+            when (obj["type"]?.jsonPrimitive?.content) {
+                "hello" -> ServerEvent.Hello(obj["user_id"]?.jsonPrimitive?.longOrNull ?: return null)
+                "message_created" -> ServerEvent.MessageCreated(
+                    AppJson.decodeFromJsonElement<MessageDto>(obj["message"] ?: return null),
+                )
+                "message_updated" -> ServerEvent.MessageUpdated(
+                    AppJson.decodeFromJsonElement<MessageDto>(obj["message"] ?: return null),
+                )
+                "message_deleted" -> ServerEvent.MessageDeleted(
+                    chatId = obj["chat_id"]?.jsonPrimitive?.longOrNull ?: return null,
+                    messageId = obj["message_id"]?.jsonPrimitive?.longOrNull ?: return null,
+                )
+                "message_reactions_updated" -> {
+                    val arr = (obj["reactions"] as? JsonArray) ?: JsonArray(emptyList())
+                    val list = arr.map { AppJson.decodeFromJsonElement<MessageReactionDto>(it) }
+                    ServerEvent.MessageReactionsUpdated(
+                        chatId = obj["chat_id"]?.jsonPrimitive?.longOrNull ?: return null,
+                        messageId = obj["message_id"]?.jsonPrimitive?.longOrNull ?: return null,
+                        reactions = list,
+                    )
+                }
+                "unread_count_updated" -> ServerEvent.UnreadCountUpdated(
+                    chatId = obj["chat_id"]?.jsonPrimitive?.longOrNull ?: return null,
+                    unreadCount = obj["unread_count"]?.jsonPrimitive?.longOrNull ?: 0L,
+                )
+                "presence_changed" -> ServerEvent.PresenceChanged(
+                    userId = obj["user_id"]?.jsonPrimitive?.longOrNull ?: return null,
+                    isOnline = obj["is_online"]?.jsonPrimitive?.booleanOrNull ?: false,
+                )
+                "chat_updated" -> ServerEvent.ChatUpdated(
+                    AppJson.decodeFromJsonElement<ChatDto>(obj["chat"] ?: return null),
+                )
+                "chat_removed" -> ServerEvent.ChatRemoved(
+                    chatId = obj["chat_id"]?.jsonPrimitive?.longOrNull ?: return null,
+                )
+                "call_invited" -> ServerEvent.CallInvited(
+                    AppJson.decodeFromJsonElement<CallStateDto>(obj["state"] ?: return null),
+                )
+                "call_state_updated" -> ServerEvent.CallStateUpdated(
+                    AppJson.decodeFromJsonElement<CallStateDto>(obj["state"] ?: return null),
+                )
+                "call_ended" -> ServerEvent.CallEnded(
+                    AppJson.decodeFromJsonElement<CallEndedDto>(obj["ended"] ?: return null),
+                )
+                "call_participant_state" -> ServerEvent.CallParticipantState(
+                    callId = obj["call_id"]?.jsonPrimitive?.content ?: return null,
+                    userId = obj["user_id"]?.jsonPrimitive?.longOrNull ?: return null,
+                    isMuted = obj["is_muted"]?.jsonPrimitive?.booleanOrNull ?: false,
+                    isSpeaking = obj["is_speaking"]?.jsonPrimitive?.booleanOrNull ?: false,
+                )
+                "call_presentation_updated" -> {
+                    val callId = obj["call_id"]?.jsonPrimitive?.content ?: return null
+                    val presEl: JsonElement? = obj["presentation"]
+                    val pres = if (presEl is JsonObject) parsePresentation(presEl) else null
+                    ServerEvent.CallPresentationUpdated(callId, pres)
+                }
+                else -> null
+            }
+        }.getOrNull()
+    }
+}

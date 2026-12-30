@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: messenger_test
+          POSTGRES_USER: messenger
+          POSTGRES_PASSWORD: ci_test_pg_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U messenger -d messenger_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+      redis:
+        image: redis:7.4-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libssl-dev libdbus-1-dev libxkbcommon-dev \
+            libwayland-dev libasound2-dev postgresql-client
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.101.0"
+          components: rustfmt, clippy
+
+      - name: Apply PostgreSQL 17 schema
+        env:
+          PGPASSWORD: ci_test_pg_password
+        run: psql -h 127.0.0.1 -U messenger -d messenger_test -v ON_ERROR_STOP=1 -f migrations/0001_initial_schema.sql
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run strict Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run workspace unit & live integration tests
+        env:
+          TEST_DATABASE_URL: postgres://messenger:ci_test_pg_password@127.0.0.1:5432/messenger_test
+          TEST_REDIS_URL: redis://127.0.0.1:6379
+        run: cargo test --workspace --locked

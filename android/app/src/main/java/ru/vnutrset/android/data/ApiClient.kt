@@ -229,6 +229,24 @@ class ApiClient(private val sessionStore: SessionStore) {
             )
         }
 
+    suspend fun addKanbanChecklistItem(departmentId: Long, cardId: Long, text: String): KanbanChecklistItemDto =
+        withContext(Dispatchers.IO) {
+            val payload = AppJson.encodeToString(CreateChecklistItemRequest(text = text.trim()))
+            AppJson.decodeFromString(
+                authorizedText("POST", "/api/v1/departments/$departmentId/kanban/$cardId/checklist", payload),
+            )
+        }
+
+    suspend fun archiveKanbanCard(departmentId: Long, cardId: Long, archived: Boolean = true) =
+        withContext(Dispatchers.IO) {
+            val payload = AppJson.encodeToString(ArchiveKanbanCardRequest(archived = archived))
+            authorizedText("POST", "/api/v1/departments/$departmentId/kanban/$cardId/archive", payload)
+        }
+
+    suspend fun deleteKanbanCard(departmentId: Long, cardId: Long) = withContext(Dispatchers.IO) {
+        authorizedText("DELETE", "/api/v1/departments/$departmentId/kanban/$cardId", null)
+    }
+
     suspend fun addKanbanComment(departmentId: Long, cardId: Long, body: String): KanbanCommentDto =
         withContext(Dispatchers.IO) {
             val payload = AppJson.encodeToString(CreateKanbanCommentRequest(body = body.trim()))

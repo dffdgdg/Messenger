@@ -249,6 +249,16 @@ data class UpdateChecklistItemRequest(
 )
 
 @Serializable
+data class CreateChecklistItemRequest(
+    val text: String,
+)
+
+@Serializable
+data class ArchiveKanbanCardRequest(
+    val archived: Boolean = true,
+)
+
+@Serializable
 data class CreateKanbanCommentRequest(
     val body: String,
 )

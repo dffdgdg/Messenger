@@ -1650,6 +1650,63 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun addKanbanChecklistItem(deptId: Long, cardId: Long, text: String) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            runCatching { api.addKanbanChecklistItem(deptId, cardId, clean) }
+                .onSuccess { item ->
+                    _state.update { st ->
+                        val nextDet = st.activeKanbanDetails?.let { d ->
+                            if (d.card.id == cardId) d.copy(checklist = d.checklist + item) else d
+                        }
+                        st.copy(activeKanbanDetails = nextDet)
+                    }
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(error = err.message ?: "Не удалось добавить пункт чеклиста") }
+                }
+        }
+    }
+
+    fun archiveKanbanCard(deptId: Long, cardId: Long) {
+        viewModelScope.launch {
+            runCatching { api.archiveKanbanCard(deptId, cardId, true) }
+                .onSuccess {
+                    _state.update { st ->
+                        st.copy(
+                            kanbanCards = st.kanbanCards.filterNot { it.id == cardId },
+                            deptKanbanCards = st.deptKanbanCards.filterNot { it.id == cardId },
+                            activeKanbanDetails = if (st.activeKanbanDetails?.card?.id == cardId) null else st.activeKanbanDetails,
+                            error = "Задача отправлена в архив",
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(error = err.message ?: "Не удалось архивировать задачу") }
+                }
+        }
+    }
+
+    fun deleteKanbanCard(deptId: Long, cardId: Long) {
+        viewModelScope.launch {
+            runCatching { api.deleteKanbanCard(deptId, cardId) }
+                .onSuccess {
+                    _state.update { st ->
+                        st.copy(
+                            kanbanCards = st.kanbanCards.filterNot { it.id == cardId },
+                            deptKanbanCards = st.deptKanbanCards.filterNot { it.id == cardId },
+                            activeKanbanDetails = if (st.activeKanbanDetails?.card?.id == cardId) null else st.activeKanbanDetails,
+                            error = "Задача удалена",
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(error = err.message ?: "Не удалось удалить задачу") }
+                }
+        }
+    }
+
     fun clearError() {
         _state.update { it.copy(error = null) }
     }

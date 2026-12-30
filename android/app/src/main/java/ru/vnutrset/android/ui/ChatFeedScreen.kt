@@ -112,7 +112,14 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -1445,6 +1452,52 @@ fun ChatFeedScreen(
     }
 }
 
+private val MSG_FORMAT_REGEX = Regex("""(\*\*[^*\n]+\*\*|\*[^*\n]+\*|`[^`\n]+`|https?://[^\s<>"']+)""")
+
+private fun formatMessageText(raw: String, codeBg: Color, linkColor: Color): AnnotatedString =
+    buildAnnotatedString {
+        var cursor = 0
+        for (match in MSG_FORMAT_REGEX.findAll(raw)) {
+            if (match.range.first > cursor) {
+                append(raw.substring(cursor, match.range.first))
+            }
+            val token = match.value
+            when {
+                token.startsWith("**") && token.endsWith("**") && token.length > 4 -> {
+                    pushStyle(SpanStyle(fontWeight = FontWeight.Bold))
+                    append(token.substring(2, token.length - 2))
+                    pop()
+                }
+                token.startsWith("*") && token.endsWith("*") && token.length > 2 -> {
+                    pushStyle(SpanStyle(fontStyle = FontStyle.Italic))
+                    append(token.substring(1, token.length - 1))
+                    pop()
+                }
+                token.startsWith("`") && token.endsWith("`") && token.length > 2 -> {
+                    pushStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = codeBg))
+                    append(token.substring(1, token.length - 1))
+                    pop()
+                }
+                else -> {
+                    pushLink(
+                        LinkAnnotation.Url(
+                            url = token,
+                            styles = TextLinkStyles(
+                                style = SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline),
+                            ),
+                        ),
+                    )
+                    append(token)
+                    pop()
+                }
+            }
+            cursor = match.range.last + 1
+        }
+        if (cursor < raw.length) {
+            append(raw.substring(cursor))
+        }
+    }
+
 private fun roleRank(role: String): Int = when (role) {
     "owner" -> 0
     "admin" -> 1
@@ -1775,8 +1828,12 @@ private fun MessageBubble(
                 if (msg.isDeleted) {
                     Text("Сообщение удалено", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                 } else if (!msg.content.isNullOrBlank()) {
+                    val linkColor = if (isMine) Color.White else BrandBlue
+                    val formatted = remember(msg.content, chipBg, linkColor) {
+                        formatMessageText(msg.content, chipBg, linkColor)
+                    }
                     Text(
-                        text = msg.content,
+                        text = formatted,
                         style = MaterialTheme.typography.bodyMedium,
                         color = fg,
                     )

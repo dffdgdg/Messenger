@@ -140,7 +140,10 @@ fun ChatsScreen(
     onCloseKanbanCard: () -> Unit,
     onMoveKanbanCard: (Long, Long, String) -> Unit,
     onToggleKanbanChecklist: (Long, Long, Long, Boolean) -> Unit,
+    onAddKanbanChecklist: (Long, Long, String) -> Unit,
     onAddKanbanComment: (Long, Long, String) -> Unit,
+    onArchiveKanbanCard: (Long, Long) -> Unit,
+    onDeleteKanbanCard: (Long, Long) -> Unit,
     onUpdateProfile: (String, String, String) -> Unit,
     onChangePassword: (String, String) -> Unit,
     onLogout: () -> Unit,
@@ -148,6 +151,7 @@ fun ChatsScreen(
     var tab by remember { mutableIntStateOf(0) }
     var query by remember { mutableStateOf("") }
     var chatFilter by remember { mutableStateOf("all") }
+    var kanbanFilter by remember { mutableStateOf("all") }
     var statusDialogOpen by remember { mutableStateOf(false) }
     var editProfileOpen by remember { mutableStateOf(false) }
     var changePassOpen by remember { mutableStateOf(false) }
@@ -486,8 +490,32 @@ fun ChatsScreen(
                                 Text("Нет доступных отделов", color = TextSecondary)
                             }
                         } else {
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                            ) {
+                                items(
+                                    listOf("all" to "Все", "mine" to "Мои", "urgent" to "Срочные"),
+                                    key = { it.first },
+                                ) { (code, label) ->
+                                    FilterChip(
+                                        selected = kanbanFilter == code,
+                                        onClick = { kanbanFilter = code },
+                                        label = { Text(label) },
+                                    )
+                                }
+                            }
+                            val shownCards = remember(state.deptKanbanCards, kanbanFilter, state.currentUser?.id) {
+                                when (kanbanFilter) {
+                                    "mine" -> state.deptKanbanCards.filter { it.assigneeId == state.currentUser?.id }
+                                    "urgent" -> state.deptKanbanCards.filter { it.priority == "urgent" || it.priority == "high" }
+                                    else -> state.deptKanbanCards
+                                }
+                            }
                             KanbanStage(
-                                cards = state.deptKanbanCards,
+                                cards = shownCards,
                                 users = state.users,
                                 onOpenCard = onOpenKanbanCard,
                             )
@@ -915,7 +943,10 @@ fun ChatsScreen(
                 onDismiss = onCloseKanbanCard,
                 onMove = onMoveKanbanCard,
                 onToggleChecklist = onToggleKanbanChecklist,
+                onAddChecklist = onAddKanbanChecklist,
                 onAddComment = onAddKanbanComment,
+                onArchive = onArchiveKanbanCard,
+                onDelete = onDeleteKanbanCard,
             )
         }
     }

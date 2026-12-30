@@ -82,7 +82,10 @@ fun CallScreen(
     onCloseKanbanCard: () -> Unit,
     onMoveKanbanCard: (Long, Long, String) -> Unit,
     onToggleKanbanChecklist: (Long, Long, Long, Boolean) -> Unit,
+    onAddKanbanChecklist: (Long, Long, String) -> Unit,
     onAddKanbanComment: (Long, Long, String) -> Unit,
+    onArchiveKanbanCard: (Long, Long) -> Unit,
+    onDeleteKanbanCard: (Long, Long) -> Unit,
     onRequestImage: (String) -> Unit,
     onLeave: () -> Unit,
     onEndForAll: () -> Unit,
@@ -352,7 +355,10 @@ fun CallScreen(
             onDismiss = onCloseKanbanCard,
             onMove = onMoveKanbanCard,
             onToggleChecklist = onToggleKanbanChecklist,
+            onAddChecklist = onAddKanbanChecklist,
             onAddComment = onAddKanbanComment,
+            onArchive = onArchiveKanbanCard,
+            onDelete = onDeleteKanbanCard,
         )
     }
 }
@@ -365,9 +371,14 @@ fun KanbanCardDetailsSheet(
     onDismiss: () -> Unit,
     onMove: (Long, Long, String) -> Unit,
     onToggleChecklist: (Long, Long, Long, Boolean) -> Unit,
+    onAddChecklist: (Long, Long, String) -> Unit,
     onAddComment: (Long, Long, String) -> Unit,
+    onArchive: (Long, Long) -> Unit,
+    onDelete: (Long, Long) -> Unit,
 ) {
     var commentDraft by remember(details.card.id) { mutableStateOf("") }
+    var checkDraft by remember(details.card.id) { mutableStateOf("") }
+    var confirmDelete by remember(details.card.id) { mutableStateOf(false) }
     val card = details.card
     val colOptions = listOf(
         "todo" to "К вып.",
@@ -387,6 +398,10 @@ fun KanbanCardDetailsSheet(
             if (card.description.isNotBlank()) {
                 Text(card.description, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
             }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = { onArchive(card.departmentId, card.id) }) { Text("В архив") }
+                TextButton(onClick = { confirmDelete = true }) { Text("Удалить", color = DangerRed) }
+            }
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(colOptions, key = { it.first }) { (key, label) ->
                     FilterChip(
@@ -396,9 +411,9 @@ fun KanbanCardDetailsSheet(
                     )
                 }
             }
+            Text("ЧЕКЛИСТ (${details.checklist.count { it.isDone }}/${details.checklist.size})", style = MaterialTheme.typography.labelSmall, color = TextSecondary, fontWeight = FontWeight.Bold)
             if (details.checklist.isNotEmpty()) {
-                Text("ЧЕКЛИСТ", style = MaterialTheme.typography.labelSmall, color = TextSecondary, fontWeight = FontWeight.Bold)
-                LazyColumn(modifier = Modifier.heightIn(max = 150.dp)) {
+                LazyColumn(modifier = Modifier.heightIn(max = 130.dp)) {
                     items(details.checklist.sortedBy { it.position }, key = { it.id }) { item ->
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -419,9 +434,30 @@ fun KanbanCardDetailsSheet(
                     }
                 }
             }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                OutlinedTextField(
+                    value = checkDraft,
+                    onValueChange = { checkDraft = it },
+                    placeholder = { Text("Добавить пункт чеклиста…") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(
+                    onClick = {
+                        onAddChecklist(card.departmentId, card.id, checkDraft)
+                        checkDraft = ""
+                    },
+                    enabled = checkDraft.isNotBlank(),
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Добавить", tint = BrandGreen)
+                }
+            }
             Text("КОММЕНТАРИИ (${details.comments.size})", style = MaterialTheme.typography.labelSmall, color = TextSecondary, fontWeight = FontWeight.Bold)
             LazyColumn(
-                modifier = Modifier.heightIn(max = 160.dp),
+                modifier = Modifier.heightIn(max = 140.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 items(details.comments, key = { it.id }) { c ->
@@ -460,6 +496,25 @@ fun KanbanCardDetailsSheet(
                 }
             }
         }
+    }
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("Удалить задачу?") },
+            text = { Text("«${card.title}» будет удалена без возможности восстановления.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmDelete = false
+                        onDelete(card.departmentId, card.id)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = DangerRed),
+                ) { Text("Удалить") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = false }) { Text("Отмена") }
+            },
+        )
     }
 }
 @Composable

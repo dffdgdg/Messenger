@@ -343,85 +343,6 @@ fun CallScreen(
             }
         }
     }
-}
-@Composable
-private fun TimerStage(kind: PresentationKind.Timer, onToggle: () -> Unit) {
-    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(kind.running, kind.updatedAtMs) {
-        while (kind.running) {
-            nowMs = System.currentTimeMillis()
-            delay(500L)
-        }
-    }
-    val elapsed = if (kind.running && kind.updatedAtMs > 0L) {
-        ((nowMs - kind.updatedAtMs).coerceAtLeast(0L) / 1000L).toInt()
-    } else {
-        0
-    }
-    val left = (kind.remainingSecs - elapsed).coerceAtLeast(0)
-    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("Общий таймер", style = MaterialTheme.typography.titleMedium, color = TextSecondary)
-        Text(
-            text = "${left / 60}:${(left % 60).toString().padStart(2, '0')}",
-            style = MaterialTheme.typography.displayLarge,
-            fontWeight = FontWeight.Bold,
-            color = if (kind.running) BrandGreen else TextPrimary,
-        )
-        Button(onClick = onToggle) {
-            Text(if (kind.running) "Пауза" else "Старт")
-        }
-    }
-}
-@Composable
-private fun PokerStage(
-    kind: PresentationKind.Poker,
-    state: UiState,
-    onVote: (String) -> Unit,
-    onReveal: () -> Unit,
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(20.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Text("Planning Poker", style = MaterialTheme.typography.titleMedium, color = BrandBlue)
-        if (kind.topic.isNotBlank()) {
-            Text(kind.topic, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
-        }
-        Text(
-            text = "Проголосовало: ${kind.votedUserIds.size}",
-            style = MaterialTheme.typography.bodySmall,
-            color = TextSecondary,
-        )
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(POKER_CARDS) { card ->
-                val myVote = state.currentUser?.id?.let { kind.revealedVotes[it] } == card
-                Box(
-                    modifier = Modifier
-                        .size(width = 44.dp, height = 58.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (myVote) BrandBlue else SurfaceAlt)
-                        .clickable { onVote(card) },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(card, fontWeight = FontWeight.Bold, color = Color.White)
-                }
-            }
-        }
-        if (!kind.revealed && kind.votedUserIds.isNotEmpty()) {
-            Button(onClick = onReveal) { Text("Показать карты") }
-        }
-        if (kind.revealed && kind.revealedVotes.isNotEmpty()) {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                for ((uid, card) in kind.revealedVotes) {
-                    val name = state.users[uid]?.displayName() ?: "#$uid"
-                    Text("$name — $card", style = MaterialTheme.typography.bodyMedium)
-                }
-            }
-        }
-    }
 
     state.activeKanbanDetails?.let { details ->
         var commentDraft by remember(details.card.id) { mutableStateOf("") }
@@ -520,6 +441,86 @@ private fun PokerStage(
         }
     }
 }
+}
+@Composable
+private fun TimerStage(kind: PresentationKind.Timer, onToggle: () -> Unit) {
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(kind.running, kind.updatedAtMs) {
+        while (kind.running) {
+            nowMs = System.currentTimeMillis()
+            delay(500L)
+        }
+    }
+    val elapsed = if (kind.running && kind.updatedAtMs > 0L) {
+        ((nowMs - kind.updatedAtMs).coerceAtLeast(0L) / 1000L).toInt()
+    } else {
+        0
+    }
+    val left = (kind.remainingSecs - elapsed).coerceAtLeast(0)
+    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("Общий таймер", style = MaterialTheme.typography.titleMedium, color = TextSecondary)
+        Text(
+            text = "${left / 60}:${(left % 60).toString().padStart(2, '0')}",
+            style = MaterialTheme.typography.displayLarge,
+            fontWeight = FontWeight.Bold,
+            color = if (kind.running) BrandGreen else TextPrimary,
+        )
+        Button(onClick = onToggle) {
+            Text(if (kind.running) "Пауза" else "Старт")
+        }
+    }
+}
+@Composable
+private fun PokerStage(
+    kind: PresentationKind.Poker,
+    state: UiState,
+    onVote: (String) -> Unit,
+    onReveal: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text("Planning Poker", style = MaterialTheme.typography.titleMedium, color = BrandBlue)
+        if (kind.topic.isNotBlank()) {
+            Text(kind.topic, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+        }
+        Text(
+            text = "Проголосовало: ${kind.votedUserIds.size}",
+            style = MaterialTheme.typography.bodySmall,
+            color = TextSecondary,
+        )
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(POKER_CARDS) { card ->
+                val myVote = state.currentUser?.id?.let { kind.revealedVotes[it] } == card
+                Box(
+                    modifier = Modifier
+                        .size(width = 44.dp, height = 58.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (myVote) BrandBlue else SurfaceAlt)
+                        .clickable { onVote(card) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(card, fontWeight = FontWeight.Bold, color = Color.White)
+                }
+            }
+        }
+        if (!kind.revealed && kind.votedUserIds.isNotEmpty()) {
+            Button(onClick = onReveal) { Text("Показать карты") }
+        }
+        if (kind.revealed && kind.revealedVotes.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                for ((uid, card) in kind.revealedVotes) {
+                    val name = state.users[uid]?.displayName() ?: "#$uid"
+                    Text("$name — $card", style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+        }
+    }
+
 
 @Composable
 private fun KanbanStage(

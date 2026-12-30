@@ -6,4 +6,4 @@
     kotlinx.serialization.KSerializer serializer(...);
 }
 -keep,includedescriptorclasses class ru.vnutrset.android.data.**$$serializer { *; }
--keep class org.concentus.** { *; }
+-keep class io.github.jaredmdobson.concentus.** { *; }

@@ -33,6 +33,7 @@ import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
@@ -130,6 +131,7 @@ fun ChatsScreen(
     onToggleChatInFolder: (Long, Long) -> Unit,
     onCreateFolder: (String) -> Unit,
     onDeleteFolder: (Long) -> Unit,
+    onOpenSaved: () -> Unit,
     onLogout: () -> Unit,
 ) {
     var tab by remember { mutableIntStateOf(0) }
@@ -227,6 +229,9 @@ fun ChatsScreen(
                     }
                 },
                 actions = {
+                    IconButton(onClick = onOpenSaved) {
+                        Icon(Icons.Default.Bookmark, contentDescription = "Избранное")
+                    }
                     IconButton(onClick = onCheckUpdates) {
                         Icon(
                             Icons.Default.Download,

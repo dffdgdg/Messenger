@@ -34,12 +34,14 @@ import ru.vnutrset.android.data.ChatDto
 import ru.vnutrset.android.data.ChatFolderDto
 import ru.vnutrset.android.data.ChatMemberDto
 import ru.vnutrset.android.data.GlobalSearchHitDto
+import ru.vnutrset.android.data.KanbanCardDto
 import ru.vnutrset.android.data.MessageDto
 import ru.vnutrset.android.data.MessageFileDto
 import ru.vnutrset.android.data.PendingUploadDto
 import ru.vnutrset.android.data.PollDto
 import ru.vnutrset.android.data.PresentationKind
 import ru.vnutrset.android.data.RealtimeWsClient
+import ru.vnutrset.android.data.ScheduledMessageDto
 import ru.vnutrset.android.data.ServerEvent
 import ru.vnutrset.android.data.SessionStore
 import ru.vnutrset.android.data.ThreadDto
@@ -79,6 +81,7 @@ data class UiState(
     val pinnedByChat: Map<Long, List<MessageDto>> = emptyMap(),
     val membersByChat: Map<Long, List<ChatMemberDto>> = emptyMap(),
     val filesByChat: Map<Long, List<MessageFileDto>> = emptyMap(),
+    val scheduledByChat: Map<Long, List<ScheduledMessageDto>> = emptyMap(),
     val draftsByChat: Map<Long, String> = emptyMap(),
     val folders: List<ChatFolderDto> = emptyList(),
     val archivedChatIds: Set<Long> = emptySet(),
@@ -93,6 +96,7 @@ data class UiState(
     val activeCall: CallStateDto? = null,
     val presentation: CallPresentationDto? = null,
     val boardElements: List<BoardElementDto> = emptyList(),
+    val kanbanCards: List<KanbanCardDto> = emptyList(),
     val screenFrame: ScreenFrame? = null,
     val callMuted: Boolean = false,
     val callSpeaker: Boolean = true,
@@ -363,13 +367,13 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun sendMessage(chatId: Long, text: String, replyToId: Long? = null) {
+    fun sendMessage(chatId: Long, text: String, replyToId: Long? = null, isSilent: Boolean = false) {
         val pending = _state.value.pendingUploadsByChat[chatId].orEmpty()
         val trimmed = text.trim()
         if (trimmed.isEmpty() && pending.isEmpty()) return
         val tokens = pending.map { it.uploadToken }
         viewModelScope.launch {
-            runCatching { api.sendMessage(chatId, trimmed, replyToId, tokens) }
+            runCatching { api.sendMessage(chatId, trimmed, replyToId, tokens, isSilent = isSilent) }
                 .onSuccess { msg ->
                     if (pending.isNotEmpty()) {
                         _state.update { st ->
@@ -379,6 +383,88 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
                     upsertMessage(msg)
                 }
                 .onFailure { err -> _state.update { it.copy(error = err.message) } }
+        }
+    }
+
+    fun openSavedMessages() {
+        viewModelScope.launch {
+            runCatching { api.openSavedChat() }
+                .onSuccess { chat ->
+                    _state.update { st ->
+                        val next = if (st.chats.any { it.id == chat.id }) st.chats else listOf(chat) + st.chats
+                        st.copy(chats = next)
+                    }
+                    openChat(chat.id)
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(error = err.message ?: "Не удалось открыть Избранное") }
+                }
+        }
+    }
+
+    fun loadScheduled(chatId: Long) {
+        viewModelScope.launch {
+            runCatching { api.listScheduled(chatId) }
+                .onSuccess { list ->
+                    _state.update { st ->
+                        st.copy(scheduledByChat = st.scheduledByChat + (chatId to list))
+                    }
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(error = err.message ?: "Не удалось загрузить отложенные") }
+                }
+        }
+    }
+
+    fun scheduleMessage(
+        chatId: Long,
+        text: String,
+        scheduledForIso: String,
+        replyToId: Long? = null,
+        isSilent: Boolean = false,
+    ) {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return
+        viewModelScope.launch {
+            runCatching { api.createScheduled(chatId, trimmed, scheduledForIso, replyToId, isSilent) }
+                .onSuccess {
+                    loadScheduled(chatId)
+                    _state.update { it.copy(error = "Сообщение запланировано") }
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(error = err.message ?: "Не удалось запланировать") }
+                }
+        }
+    }
+
+    fun cancelScheduled(chatId: Long, scheduledId: Long) {
+        viewModelScope.launch {
+            runCatching { api.cancelScheduled(chatId, scheduledId) }
+                .onSuccess {
+                    _state.update { st ->
+                        val next = st.scheduledByChat[chatId]?.filterNot { it.id == scheduledId }.orEmpty()
+                        st.copy(scheduledByChat = st.scheduledByChat + (chatId to next))
+                    }
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(error = err.message ?: "Не удалось отменить") }
+                }
+        }
+    }
+
+    fun sendScheduledNow(chatId: Long, scheduledId: Long) {
+        viewModelScope.launch {
+            runCatching { api.sendScheduledNow(chatId, scheduledId) }
+                .onSuccess { msg ->
+                    upsertMessage(msg)
+                    _state.update { st ->
+                        val next = st.scheduledByChat[chatId]?.filterNot { it.id == scheduledId }.orEmpty()
+                        st.copy(scheduledByChat = st.scheduledByChat + (chatId to next))
+                    }
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(error = err.message ?: "Не удалось отправить сейчас") }
+                }
         }
     }
 
@@ -1043,6 +1129,11 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
         } else {
             emptyList()
         }
+        val kanban = if (pres?.kind is PresentationKind.Kanban) {
+            runCatching { api.listKanbanCards(pres.kind.departmentId) }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
         _state.update {
             it.copy(
                 incomingCall = null,
@@ -1050,6 +1141,7 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
                 presentation = pres,
                 callChatMessages = callChat,
                 boardElements = board,
+                kanbanCards = kanban,
                 callMuted = false,
                 callSpeaker = true,
             )
@@ -1087,6 +1179,7 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
                 presentation = null,
                 callChatMessages = emptyList(),
                 boardElements = emptyList(),
+                kanbanCards = emptyList(),
                 screenFrame = null,
                 speakingUsers = emptySet(),
             )
@@ -1600,6 +1693,7 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
                         presentation = if (cur.activeCall?.callId == ev.ended.callId) null else cur.presentation,
                         callChatMessages = if (cur.activeCall?.callId == ev.ended.callId) emptyList() else cur.callChatMessages,
                         boardElements = if (cur.activeCall?.callId == ev.ended.callId) emptyList() else cur.boardElements,
+                        kanbanCards = if (cur.activeCall?.callId == ev.ended.callId) emptyList() else cur.kanbanCards,
                         screenFrame = if (cur.activeCall?.callId == ev.ended.callId) null else cur.screenFrame,
                     )
                 }
@@ -1631,6 +1725,24 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 } else {
                     _state.update { it.copy(boardElements = emptyList()) }
+                }
+                if (ev.presentation?.kind is PresentationKind.Kanban) {
+                    val deptId = ev.presentation.kind.departmentId
+                    viewModelScope.launch {
+                        val cards = runCatching { api.listKanbanCards(deptId) }.getOrDefault(emptyList())
+                        _state.update { it.copy(kanbanCards = cards) }
+                    }
+                } else {
+                    _state.update { it.copy(kanbanCards = emptyList()) }
+                }
+            }
+            is ServerEvent.KanbanUpdated -> {
+                val kind = _state.value.presentation?.kind
+                if (kind is PresentationKind.Kanban && kind.departmentId == ev.departmentId) {
+                    viewModelScope.launch {
+                        val cards = runCatching { api.listKanbanCards(ev.departmentId) }.getOrDefault(emptyList())
+                        _state.update { it.copy(kanbanCards = cards) }
+                    }
                 }
             }
             is ServerEvent.CallBoardUpdated -> {

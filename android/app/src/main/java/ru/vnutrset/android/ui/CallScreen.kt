@@ -58,7 +58,9 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import ru.vnutrset.android.data.KanbanCardDto
 import ru.vnutrset.android.data.PresentationKind
+import ru.vnutrset.android.data.UserSummaryDto
 
 private val POKER_CARDS = listOf("1", "2", "3", "5", "8", "13", "21", "?")
 
@@ -166,11 +168,7 @@ fun CallScreen(
                     )
                 }
                 is PresentationKind.Kanban -> {
-                    Text(
-                        text = "На ПК сейчас открыта канбан-доска отдела",
-                        color = TextSecondary,
-                        modifier = Modifier.padding(24.dp),
-                    )
+                    KanbanStage(cards = state.kanbanCards, users = state.users)
                 }
                 is PresentationKind.Other -> {
                     Text("Активность: ${kind.raw}", color = TextSecondary)
@@ -334,7 +332,6 @@ fun CallScreen(
         }
     }
 }
-
 @Composable
 private fun TimerStage(kind: PresentationKind.Timer, onToggle: () -> Unit) {
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -363,7 +360,6 @@ private fun TimerStage(kind: PresentationKind.Timer, onToggle: () -> Unit) {
         }
     }
 }
-
 @Composable
 private fun PokerStage(
     kind: PresentationKind.Poker,
@@ -410,6 +406,94 @@ private fun PokerStage(
                 for ((uid, card) in kind.revealedVotes) {
                     val name = state.users[uid]?.displayName() ?: "#$uid"
                     Text("$name — $card", style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun KanbanStage(
+    cards: List<KanbanCardDto>,
+    users: Map<Long, UserSummaryDto>,
+) {
+    val columns = listOf(
+        "todo" to "К выполнению",
+        "in_progress" to "В работе",
+        "review" to "На проверке",
+        "done" to "Готово",
+    )
+    LazyRow(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        items(columns, key = { it.first }) { (colKey, colTitle) ->
+            val colCards = cards.filter { it.column == colKey }.sortedBy { it.position }
+            Column(
+                modifier = Modifier
+                    .width(236.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(SurfaceDark)
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "$colTitle (${colCards.size})",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = TextPrimary,
+                )
+                if (colCards.isEmpty()) {
+                    Text("Пусто", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                } else {
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(colCards, key = { it.id }) { card ->
+                            val prioColor = when (card.priority) {
+                                "urgent" -> DangerRed
+                                "high" -> Color(0xFFF59E0B)
+                                "low" -> TextSecondary
+                                else -> BrandBlue
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(SurfaceAlt)
+                                    .padding(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(prioColor),
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = card.title,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = TextPrimary,
+                                    )
+                                }
+                                val assignee = card.assigneeId?.let { users[it]?.displayName() }
+                                val meta = listOfNotNull(assignee, card.dueDate).joinToString(" · ")
+                                if (meta.isNotEmpty()) {
+                                    Text(meta, style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                                }
+                                if (card.labels.isNotEmpty()) {
+                                    Text(
+                                        text = card.labels.joinToString(", "),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = BrandGreen,
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

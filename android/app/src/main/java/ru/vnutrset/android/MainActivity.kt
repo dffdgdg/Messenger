@@ -102,7 +102,13 @@ class MainActivity : ComponentActivity() {
                                     chatId = cid,
                                     onBack = vm::closeChat,
                                     onLoadOlder = { vm.loadOlderMessages(cid) },
-                                    onSend = { text, replyId -> vm.sendMessage(cid, text, replyId) },
+                                    onSend = { text, replyId, silent -> vm.sendMessage(cid, text, replyId, silent) },
+                                    onSchedule = { text, iso, replyId, silent ->
+                                        vm.scheduleMessage(cid, text, iso, replyId, silent)
+                                    },
+                                    onLoadScheduled = { vm.loadScheduled(cid) },
+                                    onCancelScheduled = { sid -> vm.cancelScheduled(cid, sid) },
+                                    onSendScheduledNow = { sid -> vm.sendScheduledNow(cid, sid) },
                                     onDraftChange = { text -> vm.updateDraft(cid, text) },
                                     onToggleNotifications = { vm.toggleChatNotifications(cid) },
                                     onLoadFiles = { vm.loadChatFiles(cid) },
@@ -169,6 +175,7 @@ class MainActivity : ComponentActivity() {
                                     onToggleChatInFolder = vm::toggleChatInFolder,
                                     onCreateFolder = vm::createFolder,
                                     onDeleteFolder = vm::deleteFolder,
+                                    onOpenSaved = vm::openSavedMessages,
                                     onLogout = vm::logout,
                                 )
                             }

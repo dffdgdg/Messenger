@@ -63,6 +63,7 @@ import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Poll
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
@@ -122,19 +123,28 @@ import ru.vnutrset.android.data.MessageDto
 import ru.vnutrset.android.data.MessageFileDto
 import ru.vnutrset.android.data.PollDto
 import ru.vnutrset.android.data.UpdateChatPermissionsRequest
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.ZoneId
+import java.time.temporal.ChronoUnit
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private val QUICK_REACTIONS = listOf("👍", "❤️", "😂", "😮", "🔥", "🎉")
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun ChatFeedScreen(
     state: UiState,
     chatId: Long,
     onBack: () -> Unit,
     onLoadOlder: () -> Unit,
-    onSend: (String, Long?) -> Unit,
+    onSend: (String, Long?, Boolean) -> Unit,
+    onSchedule: (String, String, Long?, Boolean) -> Unit,
+    onLoadScheduled: () -> Unit,
+    onCancelScheduled: (Long) -> Unit,
+    onSendScheduledNow: (Long) -> Unit,
     onDraftChange: (String) -> Unit,
     onToggleNotifications: () -> Unit,
     onLoadFiles: () -> Unit,
@@ -207,6 +217,8 @@ fun ChatFeedScreen(
     var createPollOpen by remember { mutableStateOf(false) }
     var membersSheetOpen by remember(chatId) { mutableStateOf(false) }
     var filesSheetOpen by remember(chatId) { mutableStateOf(false) }
+    var scheduledSheetOpen by remember(chatId) { mutableStateOf(false) }
+    var sendOptionsOpen by remember { mutableStateOf(false) }
     var groupSettingsOpen by remember { mutableStateOf(false) }
     var addMemberOpen by remember { mutableStateOf(false) }
     var confirmLeaveOpen by remember { mutableStateOf(false) }
@@ -430,20 +442,31 @@ fun ChatFeedScreen(
                         )
                         Spacer(Modifier.width(4.dp))
                         if (draft.isNotBlank() || pendingUploads.isNotEmpty() || editingMsg != null) {
-                            IconButton(
-                                onClick = {
-                                    val em = editingMsg
-                                    if (em != null) {
-                                        onEditMessage(em.id, draft)
-                                        editingMsg = null
-                                        draft = state.draftsByChat[chatId].orEmpty()
-                                    } else {
-                                        onSend(draft, replyTo?.id)
-                                        replyTo = null
-                                        draft = ""
-                                        onDraftChange("")
-                                    }
-                                },
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .combinedClickable(
+                                        onClick = {
+                                            val em = editingMsg
+                                            if (em != null) {
+                                                onEditMessage(em.id, draft)
+                                                editingMsg = null
+                                                draft = state.draftsByChat[chatId].orEmpty()
+                                            } else {
+                                                onSend(draft, replyTo?.id, false)
+                                                replyTo = null
+                                                draft = ""
+                                                onDraftChange("")
+                                            }
+                                        },
+                                        onLongClick = {
+                                            if (editingMsg == null && draft.isNotBlank()) {
+                                                sendOptionsOpen = true
+                                            }
+                                        },
+                                    ),
+                                contentAlignment = Alignment.Center,
                             ) {
                                 Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Отправить", tint = BrandBlue)
                             }
@@ -868,6 +891,20 @@ fun ChatFeedScreen(
                         Spacer(Modifier.width(6.dp))
                         Text("Файлы")
                     }
+                }
+                OutlinedButton(
+                    onClick = {
+                        membersSheetOpen = false
+                        scheduledSheetOpen = true
+                        onLoadScheduled()
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 10.dp),
+                ) {
+                    Icon(Icons.Default.Schedule, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Отложенные сообщения")
                 }
                 if (isGroup) {
                     Row(
@@ -1298,6 +1335,92 @@ fun ChatFeedScreen(
                         enabled = threadDraft.isNotBlank(),
                     ) {
                         Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Отправить", tint = BrandBlue)
+                    }
+                }
+            }
+        }
+    }
+
+    if (sendOptionsOpen) {
+        val now = Instant.now()
+        val tomorrow9 = LocalDate.now(ZoneId.systemDefault())
+            .plusDays(1)
+            .atTime(LocalTime.of(9, 0))
+            .atZone(ZoneId.systemDefault())
+            .toInstant()
+        AlertDialog(
+            onDismissRequest = { sendOptionsOpen = false },
+            title = { Text("Параметры отправки") },
+            text = {
+                Column {
+                    ListItem(
+                        headlineContent = { Text("Отправить тихо (без звука)") },
+                        modifier = Modifier.clickable {
+                            onSend(draft, replyTo?.id, true)
+                            replyTo = null
+                            draft = ""
+                            onDraftChange("")
+                            sendOptionsOpen = false
+                        },
+                    )
+                    listOf(
+                        "Через 15 минут" to now.plus(15, ChronoUnit.MINUTES),
+                        "Через 1 час" to now.plus(1, ChronoUnit.HOURS),
+                        "Через 3 часа" to now.plus(3, ChronoUnit.HOURS),
+                        "Завтра в 09:00" to tomorrow9,
+                    ).forEach { (label, instant) ->
+                        ListItem(
+                            headlineContent = { Text(label) },
+                            leadingContent = { Icon(Icons.Default.Schedule, contentDescription = null) },
+                            modifier = Modifier.clickable {
+                                onSchedule(draft, instant.toString(), replyTo?.id, false)
+                                replyTo = null
+                                draft = ""
+                                onDraftChange("")
+                                sendOptionsOpen = false
+                            },
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { sendOptionsOpen = false }) { Text("Отмена") }
+            },
+        )
+    }
+
+    if (scheduledSheetOpen) {
+        val scheduledList = state.scheduledByChat[chatId].orEmpty()
+        ModalBottomSheet(onDismissRequest = { scheduledSheetOpen = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 24.dp),
+            ) {
+                Text("Отложенные сообщения", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(8.dp))
+                if (scheduledList.isEmpty()) {
+                    Text("Нет запланированных сообщений", color = TextSecondary, modifier = Modifier.padding(vertical = 16.dp))
+                } else {
+                    LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
+                        items(scheduledList, key = { it.id }) { s ->
+                            val whenText = s.scheduledFor.replace("T", " ").take(16)
+                            ListItem(
+                                headlineContent = { Text(s.content, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                                supportingContent = { Text("Отправка: $whenText" + if (s.isSilent) " · тихо" else "") },
+                                trailingContent = {
+                                    Row {
+                                        IconButton(onClick = { onSendScheduledNow(s.id) }) {
+                                            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Отправить сейчас", tint = BrandGreen)
+                                        }
+                                        IconButton(onClick = { onCancelScheduled(s.id) }) {
+                                            Icon(Icons.Default.Delete, contentDescription = "Удалить", tint = DangerRed)
+                                        }
+                                    }
+                                },
+                            )
+                        }
                     }
                 }
             }

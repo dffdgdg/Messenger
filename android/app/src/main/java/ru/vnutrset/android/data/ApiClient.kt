@@ -149,6 +149,7 @@ class ApiClient(private val sessionStore: SessionStore) {
         replyToId: Long? = null,
         uploadTokens: List<String> = emptyList(),
         forwardedFromId: Long? = null,
+        isSilent: Boolean = false,
     ): MessageDto = withContext(Dispatchers.IO) {
         val text = content.trim().takeIf { it.isNotEmpty() }
         val payload = AppJson.encodeToString(
@@ -157,11 +158,52 @@ class ApiClient(private val sessionStore: SessionStore) {
                 content = text,
                 replyToMessageId = replyToId,
                 forwardedFromId = forwardedFromId,
+                isSilent = isSilent,
                 uploadTokens = uploadTokens,
             ),
         )
         val raw = authorizedText("POST", "/api/v1/chats/$chatId/messages", payload)
         AppJson.decodeFromString(raw)
+    }
+
+    suspend fun openSavedChat(): ChatDto = withContext(Dispatchers.IO) {
+        AppJson.decodeFromString(authorizedText("POST", "/api/v1/chats/saved", ""))
+    }
+
+    suspend fun listScheduled(chatId: Long): List<ScheduledMessageDto> = withContext(Dispatchers.IO) {
+        AppJson.decodeFromString(authorizedText("GET", "/api/v1/chats/$chatId/scheduled", null))
+    }
+
+    suspend fun createScheduled(
+        chatId: Long,
+        content: String,
+        scheduledForIso: String,
+        replyToId: Long? = null,
+        isSilent: Boolean = false,
+    ): ScheduledMessageDto = withContext(Dispatchers.IO) {
+        val payload = AppJson.encodeToString(
+            CreateScheduledMessageRequest(
+                content = content.trim(),
+                replyToMessageId = replyToId,
+                isSilent = isSilent,
+                scheduledFor = scheduledForIso,
+            ),
+        )
+        AppJson.decodeFromString(authorizedText("POST", "/api/v1/chats/$chatId/scheduled", payload))
+    }
+
+    suspend fun cancelScheduled(chatId: Long, scheduledId: Long) = withContext(Dispatchers.IO) {
+        authorizedText("DELETE", "/api/v1/chats/$chatId/scheduled/$scheduledId", null)
+    }
+
+    suspend fun sendScheduledNow(chatId: Long, scheduledId: Long): MessageDto = withContext(Dispatchers.IO) {
+        AppJson.decodeFromString(
+            authorizedText("POST", "/api/v1/chats/$chatId/scheduled/$scheduledId/send-now", ""),
+        )
+    }
+
+    suspend fun listKanbanCards(departmentId: Long): List<KanbanCardDto> = withContext(Dispatchers.IO) {
+        AppJson.decodeFromString(authorizedText("GET", "/api/v1/departments/$departmentId/kanban", null))
     }
 
     suspend fun createGroupChat(name: String, memberIds: List<Long>): ChatDto =
@@ -853,6 +895,9 @@ class ApiClient(private val sessionStore: SessionStore) {
                     val op = parseBoardOp(opObj) ?: return null
                     ServerEvent.CallBoardUpdated(callId, op)
                 }
+                "kanban_updated" -> ServerEvent.KanbanUpdated(
+                    departmentId = obj["department_id"]?.jsonPrimitive?.longOrNull ?: return null,
+                )
                 else -> null
             }
         }.getOrNull()

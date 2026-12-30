@@ -180,6 +180,39 @@ data class ThreadDto(
 )
 
 @Serializable
+data class ScheduledMessageDto(
+    val id: Long,
+    @SerialName("chat_id") val chatId: Long,
+    val content: String,
+    @SerialName("reply_to_message_id") val replyToMessageId: Long? = null,
+    @SerialName("is_silent") val isSilent: Boolean = false,
+    @SerialName("scheduled_for") val scheduledFor: String = "",
+    @SerialName("created_at") val createdAt: String = "",
+)
+
+@Serializable
+data class CreateScheduledMessageRequest(
+    val content: String,
+    @SerialName("reply_to_message_id") val replyToMessageId: Long? = null,
+    @SerialName("is_silent") val isSilent: Boolean = false,
+    @SerialName("scheduled_for") val scheduledFor: String,
+)
+
+@Serializable
+data class KanbanCardDto(
+    val id: Long,
+    @SerialName("department_id") val departmentId: Long,
+    val title: String,
+    val description: String = "",
+    val column: String = "todo",
+    val priority: String = "medium",
+    val position: Int = 0,
+    @SerialName("assignee_id") val assigneeId: Long? = null,
+    @SerialName("due_date") val dueDate: String? = null,
+    val labels: List<String> = emptyList(),
+)
+
+@Serializable
 data class ActiveSessionDto(
     @SerialName("family_id") val familyId: String,
     @SerialName("created_at") val createdAt: String = "",
@@ -522,6 +555,7 @@ sealed interface ServerEvent {
         val callId: String,
         val op: BoardOpEvent,
     ) : ServerEvent
+    data class KanbanUpdated(val departmentId: Long) : ServerEvent
     data object Disconnected : ServerEvent
     data object Connected : ServerEvent
 }

@@ -82,6 +82,7 @@ class MainActivity : ComponentActivity() {
                                     onPokerVote = vm::sendPokerVote,
                                     onPokerReveal = vm::sendPokerReveal,
                                     onSendCallChat = vm::sendCallChatMessage,
+                                    onRequestImage = vm::ensureImageLoaded,
                                     onLeave = { vm.leaveCall(endForAll = false) },
                                     onEndForAll = { vm.leaveCall(endForAll = true) },
                                 )
@@ -110,6 +111,12 @@ class MainActivity : ComponentActivity() {
                                     onOpenFile = vm::downloadAndOpenFile,
                                     onToggleVoicePlay = vm::toggleVoicePlayback,
                                     onCycleVoiceSpeed = vm::cycleVoiceSpeed,
+                                    onSeekVoice = vm::seekVoice,
+                                    onLoadMembers = { vm.loadChatMembers(cid) },
+                                    onAddMember = { uid -> vm.addChatMember(cid, uid) },
+                                    onRemoveMember = { uid -> vm.removeChatMember(cid, uid) },
+                                    onSetMemberRole = { uid, role -> vm.setChatMemberRole(cid, uid, role) },
+                                    onDeleteGroup = { vm.deleteGroupChat(cid) },
                                     onStartVoiceRecord = vm::startVoiceRecording,
                                     onStopAndSendVoice = { replyId -> vm.stopAndSendVoice(cid, replyId) },
                                     onCancelVoiceRecord = vm::cancelVoiceRecording,
@@ -128,6 +135,7 @@ class MainActivity : ComponentActivity() {
                                     onRefresh = vm::refreshWorkspace,
                                     onCheckUpdates = { vm.checkForUpdates(silent = false) },
                                     onInstallUpdate = vm::installAvailableUpdate,
+                                    onRequestImage = vm::ensureImageLoaded,
                                     onLogout = vm::logout,
                                 )
                             }

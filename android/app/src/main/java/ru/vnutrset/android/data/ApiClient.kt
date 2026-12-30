@@ -201,6 +201,29 @@ class ApiClient(private val sessionStore: SessionStore) {
         AppJson.decodeFromString(raw)
     }
 
+    suspend fun listChatMembers(chatId: Long): List<ChatMemberDto> = withContext(Dispatchers.IO) {
+        AppJson.decodeFromString(authorizedText("GET", "/api/v1/chats/$chatId/members", null))
+    }
+
+    suspend fun addChatMember(chatId: Long, userId: Long) = withContext(Dispatchers.IO) {
+        val payload = AppJson.encodeToString(AddChatMemberRequest(userId = userId))
+        authorizedText("POST", "/api/v1/chats/$chatId/members", payload)
+    }
+
+    suspend fun removeChatMember(chatId: Long, userId: Long) = withContext(Dispatchers.IO) {
+        authorizedText("DELETE", "/api/v1/chats/$chatId/members/$userId", null)
+    }
+
+    suspend fun setChatMemberRole(chatId: Long, userId: Long, role: String) =
+        withContext(Dispatchers.IO) {
+            val payload = AppJson.encodeToString(SetChatMemberRoleRequest(role = role))
+            authorizedText("PUT", "/api/v1/chats/$chatId/members/$userId/role", payload)
+        }
+
+    suspend fun deleteChat(chatId: Long) = withContext(Dispatchers.IO) {
+        authorizedText("DELETE", "/api/v1/chats/$chatId", null)
+    }
+
     suspend fun uploadFile(
         chatId: Long,
         fileName: String,

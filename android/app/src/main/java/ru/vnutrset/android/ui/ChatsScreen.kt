@@ -1,6 +1,9 @@
 package ru.vnutrset.android.ui
 
+import android.graphics.Bitmap
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -44,6 +47,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -54,8 +58,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import ru.vnutrset.android.BuildConfig
 import ru.vnutrset.android.data.CallHistoryItemDto
@@ -90,6 +97,7 @@ fun ChatsScreen(
     onRefresh: () -> Unit,
     onCheckUpdates: () -> Unit,
     onInstallUpdate: () -> Unit,
+    onRequestImage: (String) -> Unit,
     onLogout: () -> Unit,
 ) {
     var tab by remember { mutableIntStateOf(0) }
@@ -240,7 +248,12 @@ fun ChatsScreen(
             when (tab) {
                 0 -> LazyColumn(modifier = Modifier.fillMaxSize()) {
                     items(filteredChats, key = { it.id }) { chat ->
-                        ChatRow(chat = chat, state = state, onClick = { onOpenChat(chat.id) })
+                        ChatRow(
+                            chat = chat,
+                            state = state,
+                            onRequestImage = onRequestImage,
+                            onClick = { onOpenChat(chat.id) },
+                        )
                     }
                     if (query.trim().length >= 2 && state.globalSearchResults.isNotEmpty()) {
                         item("gs_header") {
@@ -259,7 +272,12 @@ fun ChatsScreen(
                 }
                 1 -> LazyColumn(modifier = Modifier.fillMaxSize()) {
                     items(filteredUsers, key = { it.id }) { user ->
-                        ContactRow(user = user, onClick = { onOpenDirectUser(user.id) })
+                        ContactRow(
+                            user = user,
+                            imageCache = state.imageCache,
+                            onRequestImage = onRequestImage,
+                            onClick = { onOpenDirectUser(user.id) },
+                        )
                     }
                 }
                 else -> {
@@ -416,10 +434,13 @@ private fun GlobalHitRow(
 private fun ChatRow(
     chat: ChatDto,
     state: UiState,
+    onRequestImage: (String) -> Unit,
     onClick: () -> Unit,
 ) {
     val title = chat.title(state.users)
-    val peerOnline = chat.peerUserId?.let { state.users[it]?.isOnline } ?: false
+    val peer = chat.peerUserId?.let { state.users[it] }
+    val peerOnline = peer?.isOnline ?: false
+    val avatarUrl = chat.avatarUrl ?: peer?.avatarUrl
     val preview = when {
         chat.lastMessage == null -> "Нет сообщений"
         chat.lastMessage.isDeleted -> "Сообщение удалено"
@@ -434,7 +455,13 @@ private fun ChatRow(
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        AvatarBadge(initials = title.take(2).uppercase(), online = peerOnline)
+        AvatarBadge(
+            initials = title.take(2).uppercase(),
+            online = peerOnline,
+            avatarUrl = avatarUrl,
+            imageCache = state.imageCache,
+            onRequestImage = onRequestImage,
+        )
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
@@ -472,6 +499,8 @@ private fun ChatRow(
 @Composable
 private fun ContactRow(
     user: UserSummaryDto,
+    imageCache: Map<String, Bitmap>,
+    onRequestImage: (String) -> Unit,
     onClick: () -> Unit,
 ) {
     Row(
@@ -481,7 +510,13 @@ private fun ContactRow(
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        AvatarBadge(initials = user.initials(), online = user.isOnline)
+        AvatarBadge(
+            initials = user.initials(),
+            online = user.isOnline,
+            avatarUrl = user.avatarUrl,
+            imageCache = imageCache,
+            onRequestImage = onRequestImage,
+        )
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(user.displayName(), fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -540,24 +575,55 @@ private fun CallHistoryRow(
 }
 
 @Composable
-private fun AvatarBadge(initials: String, online: Boolean) {
-    Box(modifier = Modifier.size(46.dp)) {
+fun AvatarBadge(
+    initials: String,
+    online: Boolean = false,
+    avatarUrl: String? = null,
+    imageCache: Map<String, Bitmap> = emptyMap(),
+    onRequestImage: ((String) -> Unit)? = null,
+    size: Dp = 46.dp,
+    borderColor: Color? = null,
+) {
+    val bmp = avatarUrl?.let { imageCache[it] }
+    if (avatarUrl != null && bmp == null && onRequestImage != null) {
+        LaunchedEffect(avatarUrl) { onRequestImage(avatarUrl) }
+    }
+    Box(modifier = Modifier.size(size)) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .clip(CircleShape)
-                .background(SurfaceAlt),
+                .background(SurfaceAlt)
+                .then(
+                    if (borderColor != null) Modifier.border(2.dp, borderColor, CircleShape) else Modifier,
+                ),
             contentAlignment = Alignment.Center,
         ) {
-            Text(initials, fontWeight = FontWeight.Bold, color = TextPrimary)
+            if (bmp != null) {
+                Image(
+                    bitmap = bmp.asImageBitmap(),
+                    contentDescription = initials,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                Text(
+                    text = initials,
+                    fontWeight = FontWeight.Bold,
+                    color = TextPrimary,
+                    style = if (size <= 32.dp) MaterialTheme.typography.labelSmall else MaterialTheme.typography.bodyMedium,
+                )
+            }
         }
         if (online) {
+            val dotSize = (size * 0.26f).coerceAtLeast(8.dp)
             Box(
                 modifier = Modifier
-                    .size(12.dp)
+                    .size(dotSize)
                     .align(Alignment.BottomEnd)
                     .clip(CircleShape)
-                    .background(BrandGreen),
+                    .background(BrandGreen)
+                    .border(1.5.dp, BgDark, CircleShape),
             )
         }
     }

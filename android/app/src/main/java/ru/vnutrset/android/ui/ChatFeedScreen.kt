@@ -4,12 +4,19 @@ import android.graphics.Bitmap
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,6 +26,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -32,22 +40,29 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Forward
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.PersonRemove
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Poll
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -57,6 +72,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -69,25 +85,37 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.launch
 import ru.vnutrset.android.data.MessageDto
 import ru.vnutrset.android.data.MessageFileDto
 import ru.vnutrset.android.data.PollDto
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 private val QUICK_REACTIONS = listOf("👍", "❤️", "😂", "😮", "🔥", "🎉")
 
@@ -115,6 +143,12 @@ fun ChatFeedScreen(
     onOpenFile: (MessageFileDto) -> Unit,
     onToggleVoicePlay: (Long, String, Int) -> Unit,
     onCycleVoiceSpeed: () -> Unit,
+    onSeekVoice: (Long, Float) -> Unit,
+    onLoadMembers: () -> Unit,
+    onAddMember: (Long) -> Unit,
+    onRemoveMember: (Long) -> Unit,
+    onSetMemberRole: (Long, String) -> Unit,
+    onDeleteGroup: () -> Unit,
     onStartVoiceRecord: () -> Unit,
     onStopAndSendVoice: (Long?) -> Unit,
     onCancelVoiceRecord: () -> Unit,
@@ -122,6 +156,10 @@ fun ChatFeedScreen(
 ) {
     val chat = state.chats.find { it.id == chatId }
     val title = chat?.title(state.users) ?: "Чат #$chatId"
+    val isGroup = chat != null && chat.chatType != "direct" && !chat.isSavedMessages
+    val peer = chat?.peerUserId?.let { state.users[it] }
+    val headerAvatarUrl = chat?.avatarUrl ?: peer?.avatarUrl
+    val members = state.membersByChat[chatId].orEmpty()
     val typingUsers = state.typingByChat[chatId].orEmpty()
     val typingSubtitle = when {
         typingUsers.isEmpty() -> null
@@ -146,6 +184,10 @@ fun ChatFeedScreen(
     var pinnedIdx by remember(chatId) { mutableStateOf(0) }
     var forwardMsg by remember { mutableStateOf<MessageDto?>(null) }
     var createPollOpen by remember { mutableStateOf(false) }
+    var membersSheetOpen by remember(chatId) { mutableStateOf(false) }
+    var addMemberOpen by remember { mutableStateOf(false) }
+    var confirmLeaveOpen by remember { mutableStateOf(false) }
+    var confirmDeleteOpen by remember { mutableStateOf(false) }
     val pinnedList = state.pinnedByChat[chatId].orEmpty()
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -167,14 +209,47 @@ fun ChatFeedScreen(
                     }
                 },
                 title = {
-                    Column {
-                        Text(title, fontWeight = FontWeight.SemiBold)
-                        if (typingSubtitle != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = if (isGroup) {
+                            Modifier.clickable {
+                                membersSheetOpen = true
+                                onLoadMembers()
+                            }
+                        } else {
+                            Modifier
+                        },
+                    ) {
+                        AvatarBadge(
+                            initials = title.take(2).uppercase(),
+                            online = peer?.isOnline == true,
+                            avatarUrl = headerAvatarUrl,
+                            imageCache = state.imageCache,
+                            onRequestImage = onRequestImage,
+                            size = 34.dp,
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Column {
                             Text(
-                                text = typingSubtitle,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = BrandGreen,
+                                text = title,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
+                            val sub = typingSubtitle ?: when {
+                                isGroup && members.isNotEmpty() -> "${members.size} участн. · нажмите"
+                                isGroup -> "Участники и настройки"
+                                else -> null
+                            }
+                            if (sub != null) {
+                                Text(
+                                    text = sub,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (typingSubtitle != null) BrandGreen else TextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
                 },
@@ -474,6 +549,7 @@ fun ChatFeedScreen(
                     MessageBubble(
                         msg = msg,
                         isMine = isMine,
+                        isGroup = isGroup,
                         state = state,
                         onReply = { replyTo = msg },
                         onOpenMenu = { if (!msg.isDeleted) menuMsg = msg },
@@ -484,6 +560,7 @@ fun ChatFeedScreen(
                         onVotePoll = { poll, optId -> onVotePoll(msg.id, poll, optId) },
                         onToggleVoicePlay = onToggleVoicePlay,
                         onCycleVoiceSpeed = onCycleVoiceSpeed,
+                        onSeekVoice = onSeekVoice,
                     )
                 }
                 item(key = "bottom_pad") { Spacer(Modifier.height(8.dp)) }
@@ -652,8 +729,267 @@ fun ChatFeedScreen(
         )
     }
 
+    if (membersSheetOpen && chat != null) {
+        val myId = state.currentUser?.id
+        val sysAdmin = state.currentUser?.roles?.isAdmin == true
+        val canManageOwner = chat.myRole == "owner" || sysAdmin
+        val canAddMembers = canManageOwner || chat.myRole == "admin" || chat.permissions.allowMembersAdd
+        val typeLabel = when (chat.chatType) {
+            "department" -> "Чат отдела"
+            "department_heads" -> "Чат руководителей"
+            else -> "Группа"
+        }
+        ModalBottomSheet(onDismissRequest = { membersSheetOpen = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 24.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(bottom = 12.dp),
+                ) {
+                    AvatarBadge(
+                        initials = title.take(2).uppercase(),
+                        avatarUrl = chat.avatarUrl,
+                        imageCache = state.imageCache,
+                        onRequestImage = onRequestImage,
+                        size = 56.dp,
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = "$typeLabel · ${members.size} участн.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary,
+                        )
+                    }
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 12.dp),
+                ) {
+                    if (canAddMembers) {
+                        Button(
+                            onClick = { addMemberOpen = true },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(Icons.Default.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Добавить")
+                        }
+                    }
+                    if (chat.chatType == "group") {
+                        OutlinedButton(
+                            onClick = { confirmLeaveOpen = true },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Выйти")
+                        }
+                    }
+                }
+                if (chat.chatType == "group" && canManageOwner) {
+                    TextButton(
+                        onClick = { confirmDeleteOpen = true },
+                        modifier = Modifier.align(Alignment.End),
+                    ) {
+                        Icon(
+                            Icons.Default.DeleteForever,
+                            contentDescription = null,
+                            tint = DangerRed,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text("Удалить группу", color = DangerRed)
+                    }
+                }
+                LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
+                    items(members.sortedWith(compareBy({ roleRank(it.role) }, { it.userId })), key = { it.userId }) { m ->
+                        val u = state.users[m.userId]
+                        val roleText = when (m.role) {
+                            "owner" -> "Владелец"
+                            "admin" -> "Админ"
+                            else -> "Участник"
+                        }
+                        val isMe = m.userId == myId
+                        val canRemove = !isMe && m.role != "owner" && (canManageOwner || (chat.myRole == "admin" && m.role == "member"))
+                        val canChangeRole = !isMe && m.role != "owner" && canManageOwner
+                        ListItem(
+                            leadingContent = {
+                                AvatarBadge(
+                                    initials = u?.initials() ?: "#${m.userId}",
+                                    online = u?.isOnline == true,
+                                    avatarUrl = u?.avatarUrl,
+                                    imageCache = state.imageCache,
+                                    onRequestImage = onRequestImage,
+                                    size = 38.dp,
+                                )
+                            },
+                            headlineContent = {
+                                Text(
+                                    text = (u?.displayName() ?: "Пользователь #${m.userId}") + if (isMe) " (вы)" else "",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                            supportingContent = {
+                                Text(
+                                    text = roleText,
+                                    color = if (m.role == "owner" || m.role == "admin") BrandGreen else TextSecondary,
+                                )
+                            },
+                            trailingContent = {
+                                if (canChangeRole || canRemove) {
+                                    Row {
+                                        if (canChangeRole) {
+                                            val promote = m.role != "admin"
+                                            IconButton(onClick = { onSetMemberRole(m.userId, if (promote) "admin" else "member") }) {
+                                                Icon(
+                                                    if (promote) Icons.Default.AdminPanelSettings else Icons.Default.Shield,
+                                                    contentDescription = if (promote) "Сделать админом" else "Снять админа",
+                                                    tint = if (promote) TextSecondary else BrandGreen,
+                                                )
+                                            }
+                                        }
+                                        if (canRemove) {
+                                            IconButton(onClick = { onRemoveMember(m.userId) }) {
+                                                Icon(
+                                                    Icons.Default.PersonRemove,
+                                                    contentDescription = "Исключить",
+                                                    tint = DangerRed,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (addMemberOpen) {
+        val existingIds = members.map { it.userId }.toSet()
+        val candidates = remember(state.users, existingIds) {
+            state.users.values
+                .filter { !it.isBanned && !existingIds.contains(it.id) }
+                .sortedBy { it.displayName() }
+        }
+        AlertDialog(
+            onDismissRequest = { addMemberOpen = false },
+            title = { Text("Добавить участника") },
+            text = {
+                if (candidates.isEmpty()) {
+                    Text("Все пользователи уже состоят в этом чате.", color = TextSecondary)
+                } else {
+                    LazyColumn(modifier = Modifier.heightIn(max = 280.dp)) {
+                        items(candidates, key = { it.id }) { u ->
+                            ListItem(
+                                leadingContent = {
+                                    AvatarBadge(
+                                        initials = u.initials(),
+                                        online = u.isOnline,
+                                        avatarUrl = u.avatarUrl,
+                                        imageCache = state.imageCache,
+                                        onRequestImage = onRequestImage,
+                                        size = 36.dp,
+                                    )
+                                },
+                                headlineContent = { Text(u.displayName(), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                supportingContent = { Text("@${u.username}") },
+                                modifier = Modifier.clickable {
+                                    onAddMember(u.id)
+                                    addMemberOpen = false
+                                },
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { addMemberOpen = false }) { Text("Закрыть") }
+            },
+        )
+    }
+
+    if (confirmLeaveOpen) {
+        val myId = state.currentUser?.id
+        AlertDialog(
+            onDismissRequest = { confirmLeaveOpen = false },
+            title = { Text("Покинуть группу?") },
+            text = { Text("Вы перестанете получать сообщения из «$title».") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmLeaveOpen = false
+                        membersSheetOpen = false
+                        if (myId != null) onRemoveMember(myId)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = DangerRed),
+                ) { Text("Выйти") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmLeaveOpen = false }) { Text("Отмена") }
+            },
+        )
+    }
+
+    if (confirmDeleteOpen) {
+        AlertDialog(
+            onDismissRequest = { confirmDeleteOpen = false },
+            title = { Text("Удалить группу?") },
+            text = { Text("Группа «$title» и её переписка будут удалены для всех участников.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmDeleteOpen = false
+                        membersSheetOpen = false
+                        onDeleteGroup()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = DangerRed),
+                ) { Text("Удалить") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDeleteOpen = false }) { Text("Отмена") }
+            },
+        )
+    }
+
     lightboxBmp?.let { bmp ->
         ZoomImageDialog(bitmap = bmp, onDismiss = { lightboxBmp = null })
+    }
+}
+
+private fun roleRank(role: String): Int = when (role) {
+    "owner" -> 0
+    "admin" -> 1
+    else -> 2
+}
+
+private fun buildWaveformBars(messageId: Long, raw: List<Int>, count: Int): List<Float> {
+    if (raw.isNotEmpty()) {
+        return List(count) { idx ->
+            val from = (idx * raw.size) / count
+            val to = (((idx + 1) * raw.size) / count).coerceAtLeast(from + 1).coerceAtMost(raw.size)
+            var peak = 0
+            for (i in from until to) {
+                peak = maxOf(peak, raw[i])
+            }
+            (peak / 255f).coerceIn(0.16f, 1f)
+        }
+    }
+    var seed = abs(messageId * 2654435761L + 17L)
+    return List(count) {
+        seed = (seed * 1103515245L + 12345L) and 0x7fffffffL
+        0.22f + ((seed % 78L) / 100f)
     }
 }
 
@@ -662,6 +998,7 @@ fun ChatFeedScreen(
 private fun MessageBubble(
     msg: MessageDto,
     isMine: Boolean,
+    isGroup: Boolean,
     state: UiState,
     onReply: () -> Unit,
     onOpenMenu: () -> Unit,
@@ -672,25 +1009,95 @@ private fun MessageBubble(
     onVotePoll: (PollDto, Long) -> Unit,
     onToggleVoicePlay: (Long, String, Int) -> Unit,
     onCycleVoiceSpeed: () -> Unit,
+    onSeekVoice: (Long, Float) -> Unit,
 ) {
-    val senderName = msg.senderId?.let { state.users[it]?.displayName() } ?: "Система"
+    val sender = msg.senderId?.let { state.users[it] }
+    val senderName = sender?.displayName() ?: "Система"
     val bg = if (isMine) BrandBlue else SurfaceAlt
     val align = if (isMine) Alignment.End else Alignment.Start
+    val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val maxDragPx = with(density) { 72.dp.toPx() }
+    val replyThresholdPx = with(density) { 48.dp.toPx() }
+    val dragOffset = remember(msg.id) { Animatable(0f) }
+    var hapticFired by remember(msg.id) { mutableStateOf(false) }
 
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalAlignment = align,
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .draggable(
+                orientation = Orientation.Horizontal,
+                enabled = !msg.isDeleted,
+                state = rememberDraggableState { delta ->
+                    val next = (dragOffset.value + delta).coerceIn(0f, maxDragPx)
+                    if (!hapticFired && next >= replyThresholdPx) {
+                        hapticFired = true
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    } else if (next < replyThresholdPx * 0.8f) {
+                        hapticFired = false
+                    }
+                    scope.launch { dragOffset.snapTo(next) }
+                },
+                onDragStopped = {
+                    val trigger = dragOffset.value >= replyThresholdPx
+                    hapticFired = false
+                    scope.launch { dragOffset.animateTo(0f, spring()) }
+                    if (trigger) onReply()
+                },
+            ),
     ) {
-        Surface(
-            color = bg,
-            shape = RoundedCornerShape(14.dp),
+        if (dragOffset.value > 2f) {
+            val ratio = (dragOffset.value / replyThresholdPx).coerceIn(0f, 1f)
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .padding(start = 6.dp)
+                    .size(32.dp)
+                    .alpha(ratio)
+                    .clip(CircleShape)
+                    .background(SurfaceAlt),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Filled.Reply,
+                    contentDescription = "Ответить",
+                    tint = if (ratio >= 1f) BrandGreen else TextSecondary,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+        Column(
             modifier = Modifier
-                .widthIn(max = 310.dp)
-                .combinedClickable(
-                    onClick = onReply,
-                    onLongClick = onOpenMenu,
-                ),
+                .fillMaxWidth()
+                .offset { IntOffset(dragOffset.value.roundToInt(), 0) },
+            horizontalAlignment = align,
         ) {
+            Row(
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = if (isMine) Arrangement.End else Arrangement.Start,
+            ) {
+                if (!isMine && isGroup && msg.kind != "system") {
+                    AvatarBadge(
+                        initials = sender?.initials() ?: "?",
+                        online = sender?.isOnline == true,
+                        avatarUrl = sender?.avatarUrl,
+                        imageCache = state.imageCache,
+                        onRequestImage = onRequestImage,
+                        size = 28.dp,
+                    )
+                    Spacer(Modifier.width(6.dp))
+                }
+                Surface(
+                    color = bg,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .widthIn(max = if (!isMine && isGroup) 276.dp else 310.dp)
+                        .combinedClickable(
+                            onClick = onReply,
+                            onLongClick = onOpenMenu,
+                        ),
+                ) {
             Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                 if (!isMine && msg.kind != "system") {
                     Text(
@@ -778,15 +1185,43 @@ private fun MessageBubble(
                             )
                         }
                         Spacer(Modifier.width(8.dp))
+                        val bars = remember(msg.id, v.waveform) {
+                            buildWaveformBars(msg.id, v.waveform, 32)
+                        }
                         Column(modifier = Modifier.weight(1f)) {
-                            LinearProgressIndicator(
-                                progress = { progress },
-                                modifier = Modifier.fillMaxWidth(),
-                                color = Color.White,
-                                trackColor = Color.White.copy(alpha = 0.3f),
-                            )
+                            Canvas(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(26.dp)
+                                    .pointerInput(msg.id, isThis) {
+                                        detectTapGestures { pos ->
+                                            if (isThis && size.width > 0) {
+                                                onSeekVoice(msg.id, (pos.x / size.width.toFloat()).coerceIn(0f, 1f))
+                                            } else {
+                                                onToggleVoicePlay(msg.id, v.downloadUrl, v.durationMs)
+                                            }
+                                        }
+                                    },
+                            ) {
+                                val step = size.width / bars.size
+                                val barW = (step * 0.58f).coerceAtLeast(2f)
+                                val playedBars = (progress * bars.size).toInt()
+                                bars.forEachIndexed { idx, amp ->
+                                    val barH = (size.height * amp).coerceAtLeast(4f)
+                                    val x = idx * step + (step - barW) / 2f
+                                    val y = (size.height - barH) / 2f
+                                    val played = isThis && (idx < playedBars || (idx == playedBars && progress > 0f))
+                                    drawRoundRect(
+                                        color = if (played) Color.White else Color.White.copy(alpha = 0.36f),
+                                        topLeft = Offset(x, y),
+                                        size = Size(barW, barH),
+                                        cornerRadius = CornerRadius(barW / 2f, barW / 2f),
+                                    )
+                                }
+                            }
                             Spacer(Modifier.height(2.dp))
-                            val durSec = v.durationMs / 1000
+                            val shownMs = if (isThis && vp.playing) vp.positionMs else v.durationMs
+                            val durSec = shownMs / 1000
                             Text(
                                 text = "${durSec / 60}:${(durSec % 60).toString().padStart(2, '0')}",
                                 style = MaterialTheme.typography.labelSmall,
@@ -871,6 +1306,7 @@ private fun MessageBubble(
                 }
             }
         }
+            }
         if (msg.reactions.isNotEmpty()) {
             Row(
                 modifier = Modifier.padding(top = 3.dp),
@@ -888,6 +1324,7 @@ private fun MessageBubble(
                     }
                 }
             }
+        }
         }
     }
 }

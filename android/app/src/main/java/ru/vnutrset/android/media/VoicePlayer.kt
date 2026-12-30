@@ -105,6 +105,17 @@ class VoicePlayer(
         }
     }
 
+    fun seekToFraction(messageId: Long, fraction: Float) {
+        val cur = _state.value
+        val mp = player ?: return
+        if (cur.messageId != messageId || cur.durationMs <= 0) return
+        val target = (cur.durationMs * fraction.coerceIn(0f, 1f)).toInt()
+        runCatching {
+            mp.seekTo(target)
+            _state.value = cur.copy(positionMs = target)
+        }
+    }
+
     private fun applySpeed(speed: Float) {
         val mp = player ?: return
         runCatching {

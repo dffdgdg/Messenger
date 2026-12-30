@@ -94,6 +94,7 @@ data class VoiceMessageDto(
     @SerialName("mime_type") val mimeType: String,
     @SerialName("duration_ms") val durationMs: Int,
     @SerialName("size_bytes") val sizeBytes: Long,
+    val waveform: List<Int> = emptyList(),
     @SerialName("download_url") val downloadUrl: String,
 )
 
@@ -203,6 +204,28 @@ data class MarkReadRequest(
 @Serializable
 data class ChatPermissionsDto(
     @SerialName("allow_members_send") val allowMembersSend: Boolean = true,
+    @SerialName("allow_members_poll") val allowMembersPoll: Boolean = true,
+    @SerialName("allow_members_pin") val allowMembersPin: Boolean = false,
+    @SerialName("allow_members_add") val allowMembersAdd: Boolean = false,
+)
+
+@Serializable
+data class ChatMemberDto(
+    @SerialName("user_id") val userId: Long,
+    val role: String = "member",
+    @SerialName("joined_at") val joinedAt: String = "",
+    @SerialName("last_read_message_id") val lastReadMessageId: Long? = null,
+    @SerialName("last_read_at") val lastReadAt: String? = null,
+)
+
+@Serializable
+data class AddChatMemberRequest(
+    @SerialName("user_id") val userId: Long,
+)
+
+@Serializable
+data class SetChatMemberRoleRequest(
+    val role: String,
 )
 
 @Serializable
@@ -214,6 +237,7 @@ data class ChatDto(
     @SerialName("last_message") val lastMessage: MessagePreviewDto? = null,
     @SerialName("unread_count") val unreadCount: Long = 0,
     @SerialName("notifications_enabled") val notificationsEnabled: Boolean = true,
+    @SerialName("my_role") val myRole: String = "member",
     @SerialName("peer_user_id") val peerUserId: Long? = null,
     val permissions: ChatPermissionsDto = ChatPermissionsDto(),
     @SerialName("is_saved_messages") val isSavedMessages: Boolean = false,

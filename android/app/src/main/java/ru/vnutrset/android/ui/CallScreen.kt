@@ -72,6 +72,7 @@ fun CallScreen(
     onPokerVote: (String) -> Unit,
     onPokerReveal: () -> Unit,
     onSendCallChat: (String) -> Unit,
+    onRequestImage: (String) -> Unit,
     onLeave: () -> Unit,
     onEndForAll: () -> Unit,
 ) {
@@ -192,15 +193,14 @@ fun CallScreen(
                 val speaking = state.speakingUsers.contains(uid)
                 val muted = call.mutedUserIds.contains(uid)
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Box(
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .background(if (speaking) BrandGreen else SurfaceAlt),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(user?.initials() ?: "#$uid", fontWeight = FontWeight.Bold)
-                    }
+                    AvatarBadge(
+                        initials = user?.initials() ?: "#$uid",
+                        avatarUrl = user?.avatarUrl,
+                        imageCache = state.imageCache,
+                        onRequestImage = onRequestImage,
+                        size = 48.dp,
+                        borderColor = if (speaking) BrandGreen else null,
+                    )
                     Text(
                         text = (user?.name ?: user?.username ?: "#$uid") + if (muted) " 🔇" else "",
                         style = MaterialTheme.typography.labelSmall,

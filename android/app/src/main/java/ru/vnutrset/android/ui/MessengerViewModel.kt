@@ -30,6 +30,7 @@ import ru.vnutrset.android.data.CallHistoryItemDto
 import ru.vnutrset.android.data.CallPresentationDto
 import ru.vnutrset.android.data.CallStateDto
 import ru.vnutrset.android.data.ChatDto
+import ru.vnutrset.android.data.ChatMemberDto
 import ru.vnutrset.android.data.GlobalSearchHitDto
 import ru.vnutrset.android.data.MessageDto
 import ru.vnutrset.android.data.MessageFileDto
@@ -71,6 +72,7 @@ data class UiState(
     val searchResultsByChat: Map<Long, List<MessageDto>?> = emptyMap(),
     val globalSearchResults: List<GlobalSearchHitDto> = emptyList(),
     val pinnedByChat: Map<Long, List<MessageDto>> = emptyMap(),
+    val membersByChat: Map<Long, List<ChatMemberDto>> = emptyMap(),
     val callHistory: List<CallHistoryItemDto> = emptyList(),
     val callChatMessages: List<CallChatMessageDto> = emptyList(),
     val activeCallChat: CallStateDto? = null,
@@ -108,6 +110,7 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
     private var pendingDeepLinkChatId: Long? = null
     private var lastTypingSentMs: Long = 0L
     private val typingExpiryJobs = mutableMapOf<Pair<Long, Long>, Job>()
+    private val inFlightOrFailedImages = mutableSetOf<String>()
 
     private val _state = MutableStateFlow(
         UiState(
@@ -234,6 +237,7 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun refreshWorkspace() {
+        inFlightOrFailedImages.clear()
         viewModelScope.launch {
             runCatching {
                 val users = api.listUsers().associateBy { it.id }
@@ -257,6 +261,10 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
 
     fun openChat(chatId: Long) {
         _state.update { it.copy(selectedChatId = chatId, activeCallChat = null) }
+        val chatType = _state.value.chats.find { it.id == chatId }?.chatType
+        if (chatType != null && chatType != "direct") {
+            loadChatMembers(chatId)
+        }
         viewModelScope.launch {
             runCatching {
                 val page = api.listMessages(chatId, limit = 40)
@@ -467,6 +475,90 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
 
     fun cycleVoiceSpeed() {
         voicePlayer.cycleSpeed()
+    }
+
+    fun seekVoice(messageId: Long, fraction: Float) {
+        voicePlayer.seekToFraction(messageId, fraction)
+    }
+
+    fun loadChatMembers(chatId: Long) {
+        viewModelScope.launch {
+            runCatching { api.listChatMembers(chatId) }
+                .onSuccess { members ->
+                    _state.update { st ->
+                        st.copy(membersByChat = st.membersByChat + (chatId to members))
+                    }
+                }
+        }
+    }
+
+    fun addChatMember(chatId: Long, userId: Long) {
+        viewModelScope.launch {
+            runCatching { api.addChatMember(chatId, userId) }
+                .onSuccess {
+                    loadChatMembers(chatId)
+                    _state.update { it.copy(error = "Участник добавлен") }
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(error = err.message ?: "Не удалось добавить участника") }
+                }
+        }
+    }
+
+    fun removeChatMember(chatId: Long, userId: Long) {
+        viewModelScope.launch {
+            runCatching { api.removeChatMember(chatId, userId) }
+                .onSuccess {
+                    val myId = _state.value.currentUser?.id
+                    if (userId == myId) {
+                        _state.update { st ->
+                            st.copy(
+                                chats = st.chats.filterNot { it.id == chatId },
+                                membersByChat = st.membersByChat - chatId,
+                                selectedChatId = if (st.selectedChatId == chatId) null else st.selectedChatId,
+                                error = "Вы покинули группу",
+                            )
+                        }
+                    } else {
+                        loadChatMembers(chatId)
+                        _state.update { it.copy(error = "Участник исключён") }
+                    }
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(error = err.message ?: "Не удалось удалить участника") }
+                }
+        }
+    }
+
+    fun setChatMemberRole(chatId: Long, userId: Long, role: String) {
+        viewModelScope.launch {
+            runCatching { api.setChatMemberRole(chatId, userId, role) }
+                .onSuccess {
+                    loadChatMembers(chatId)
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(error = err.message ?: "Не удалось сменить роль") }
+                }
+        }
+    }
+
+    fun deleteGroupChat(chatId: Long) {
+        viewModelScope.launch {
+            runCatching { api.deleteChat(chatId) }
+                .onSuccess {
+                    _state.update { st ->
+                        st.copy(
+                            chats = st.chats.filterNot { it.id == chatId },
+                            membersByChat = st.membersByChat - chatId,
+                            selectedChatId = if (st.selectedChatId == chatId) null else st.selectedChatId,
+                            error = "Группа удалена",
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(error = err.message ?: "Не удалось удалить группу") }
+                }
+        }
     }
 
     fun startVoiceRecording() {
@@ -696,16 +788,17 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun ensureImageLoaded(url: String) {
-        if (_state.value.imageCache.containsKey(url)) return
+        if (url.isBlank() || _state.value.imageCache.containsKey(url) || !inFlightOrFailedImages.add(url)) return
         viewModelScope.launch {
             runCatching {
                 val bytes = api.downloadAuthorized(url)
                 BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
             }.onSuccess { bmp ->
                 if (bmp != null) {
+                    inFlightOrFailedImages.remove(url)
                     _state.update { st ->
-                        val next = if (st.imageCache.size > 40) {
-                            st.imageCache.entries.drop(10).associate { it.key to it.value }
+                        val next = if (st.imageCache.size > 64) {
+                            st.imageCache.entries.drop(16).associate { it.key to it.value }
                         } else {
                             st.imageCache
                         }
@@ -835,6 +928,7 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
         audioEngine.stop()
         screenReceiver.stop()
         wsClient.stop()
+        inFlightOrFailedImages.clear()
         MessengerService.stop(getApplication())
         viewModelScope.launch {
             api.logout()

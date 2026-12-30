@@ -288,6 +288,35 @@ class ApiClient(private val sessionStore: SessionStore) {
             AppJson.decodeFromString(authorizedText("GET", "/api/v1/chats/$chatId/files?limit=$limit", null))
         }
 
+    suspend fun listSessions(): List<ActiveSessionDto> = withContext(Dispatchers.IO) {
+        AppJson.decodeFromString(
+            authorizedText("GET", "/api/v1/auth/sessions", null, includeRefreshCookie = true),
+        )
+    }
+
+    suspend fun revokeSession(familyId: String) = withContext(Dispatchers.IO) {
+        authorizedText("DELETE", "/api/v1/auth/sessions/$familyId", null)
+    }
+
+    suspend fun revokeOtherSessions(): Long = withContext(Dispatchers.IO) {
+        val raw = authorizedText(
+            "POST",
+            "/api/v1/auth/sessions/revoke-others",
+            "",
+            includeRefreshCookie = true,
+        )
+        AppJson.decodeFromString<RevokeOtherSessionsResponse>(raw).revokedCount
+    }
+
+    suspend fun getWorkspaceState(): WorkspaceStateDto = withContext(Dispatchers.IO) {
+        AppJson.decodeFromString(authorizedText("GET", "/api/v1/users/me/workspace-state", null))
+    }
+
+    suspend fun saveChatDraft(chatId: Long, draftText: String) = withContext(Dispatchers.IO) {
+        val payload = AppJson.encodeToString(UpdateUserChatStateRequest(draftText = draftText))
+        runCatching { authorizedText("PUT", "/api/v1/users/me/chats/$chatId/state", payload) }
+    }
+
     suspend fun uploadFile(
         chatId: Long,
         fileName: String,
@@ -491,13 +520,18 @@ class ApiClient(private val sessionStore: SessionStore) {
         }
     }
 
-    private fun authorizedText(method: String, path: String, jsonBody: String?): String {
+    private fun authorizedText(
+        method: String,
+        path: String,
+        jsonBody: String?,
+        includeRefreshCookie: Boolean = false,
+    ): String {
         val token = accessToken ?: throw IOException("Требуется авторизация")
-        executeOnce(method, path, jsonBody, token).use { resp ->
+        executeOnce(method, path, jsonBody, token, includeRefreshCookie).use { resp ->
             if (resp.code == 401) {
                 resp.close()
                 val refreshed = refreshTokenSync(token)
-                executeOnce(method, path, jsonBody, refreshed).use { r2 ->
+                executeOnce(method, path, jsonBody, refreshed, includeRefreshCookie).use { r2 ->
                     if (!r2.isSuccessful) throw apiError(r2, "Ошибка запроса (${r2.code})")
                     return r2.body?.string().orEmpty()
                 }
@@ -556,18 +590,28 @@ class ApiClient(private val sessionStore: SessionStore) {
         }
     }
 
-    private fun executeOnce(method: String, path: String, jsonBody: String?, token: String): Response {
+    private fun executeOnce(
+        method: String,
+        path: String,
+        jsonBody: String?,
+        token: String,
+        includeRefreshCookie: Boolean = false,
+    ): Response {
         val body = when {
             method == "GET" || method == "DELETE" -> null
             jsonBody == null -> "".toRequestBody(null)
             else -> jsonBody.toRequestBody(jsonType)
         }
-        val req = Request.Builder()
+        val builder = Request.Builder()
             .url("$baseUrl$path")
             .header("Authorization", "Bearer $token")
             .method(method, body)
-            .build()
-        return http.newCall(req).execute()
+        if (includeRefreshCookie) {
+            sessionStore.refreshToken?.let { refresh ->
+                builder.header("Cookie", "$REFRESH_COOKIE_NAME=$refresh")
+            }
+        }
+        return http.newCall(builder.build()).execute()
     }
 
     private fun captureRefreshCookie(resp: Response) {

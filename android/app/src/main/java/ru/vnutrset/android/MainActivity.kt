@@ -160,6 +160,9 @@ class MainActivity : ComponentActivity() {
                                     onSetTheme = vm::setThemeMode,
                                     onRefreshCacheSize = vm::refreshCacheSize,
                                     onClearCache = vm::clearCache,
+                                    onLoadSessions = vm::loadActiveSessions,
+                                    onRevokeSession = vm::revokeSession,
+                                    onRevokeOtherSessions = vm::revokeOtherSessions,
                                     onLogout = vm::logout,
                                 )
                             }

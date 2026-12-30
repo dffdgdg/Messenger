@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import ru.vnutrset.android.data.ActiveSessionDto
 import ru.vnutrset.android.data.ApiClient
 import ru.vnutrset.android.data.AppUpdateManifest
 import ru.vnutrset.android.data.AppUpdater
@@ -30,6 +31,7 @@ import ru.vnutrset.android.data.CallHistoryItemDto
 import ru.vnutrset.android.data.CallPresentationDto
 import ru.vnutrset.android.data.CallStateDto
 import ru.vnutrset.android.data.ChatDto
+import ru.vnutrset.android.data.ChatFolderDto
 import ru.vnutrset.android.data.ChatMemberDto
 import ru.vnutrset.android.data.GlobalSearchHitDto
 import ru.vnutrset.android.data.MessageDto
@@ -78,6 +80,10 @@ data class UiState(
     val membersByChat: Map<Long, List<ChatMemberDto>> = emptyMap(),
     val filesByChat: Map<Long, List<MessageFileDto>> = emptyMap(),
     val draftsByChat: Map<Long, String> = emptyMap(),
+    val folders: List<ChatFolderDto> = emptyList(),
+    val archivedChatIds: Set<Long> = emptySet(),
+    val manualUnreadChatIds: Set<Long> = emptySet(),
+    val activeSessions: List<ActiveSessionDto> = emptyList(),
     val activeThread: ThreadDto? = null,
     val cacheSizeBytes: Long = 0L,
     val callHistory: List<CallHistoryItemDto> = emptyList(),
@@ -117,6 +123,7 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
     private var pendingDeepLinkChatId: Long? = null
     private var lastTypingSentMs: Long = 0L
     private val typingExpiryJobs = mutableMapOf<Pair<Long, Long>, Job>()
+    private val draftSyncJobs = mutableMapOf<Long, Job>()
     private val inFlightOrFailedImages = mutableSetOf<String>()
 
     private val _state = MutableStateFlow(
@@ -256,9 +263,36 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
                 val users = api.listUsers().associateBy { it.id }
                 val chats = api.listChats()
                 val history = runCatching { api.listCallHistory() }.getOrDefault(emptyList())
-                Triple(users, chats, history)
-            }.onSuccess { (users, chats, history) ->
-                _state.update { it.copy(users = users, chats = chats, callHistory = history, error = null) }
+                val wsState = runCatching { api.getWorkspaceState() }.getOrNull()
+                listOf(users, chats, history, wsState)
+            }.onSuccess { res ->
+                @Suppress("UNCHECKED_CAST")
+                val users = res[0] as Map<Long, UserSummaryDto>
+                @Suppress("UNCHECKED_CAST")
+                val chats = res[1] as List<ChatDto>
+                @Suppress("UNCHECKED_CAST")
+                val history = res[2] as List<CallHistoryItemDto>
+                val wsState = res[3] as? ru.vnutrset.android.data.WorkspaceStateDto
+                _state.update { st ->
+                    val mergedDrafts = st.draftsByChat.toMutableMap()
+                    wsState?.drafts?.forEach { (k, v) ->
+                        val cid = k.toLongOrNull() ?: return@forEach
+                        if (v.isNotBlank() && mergedDrafts[cid].isNullOrBlank()) {
+                            mergedDrafts[cid] = v
+                            sessionStore.setDraft(cid, v)
+                        }
+                    }
+                    st.copy(
+                        users = users,
+                        chats = chats,
+                        callHistory = history,
+                        folders = wsState?.folders ?: st.folders,
+                        archivedChatIds = wsState?.archivedChatIds?.toSet() ?: st.archivedChatIds,
+                        manualUnreadChatIds = wsState?.manualUnreadChatIds?.toSet() ?: st.manualUnreadChatIds,
+                        draftsByChat = mergedDrafts,
+                        error = null,
+                    )
+                }
             }.onFailure { err ->
                 _state.update { it.copy(error = err.message) }
             }
@@ -1075,6 +1109,55 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
             val next = if (text.isBlank()) st.draftsByChat - chatId else st.draftsByChat + (chatId to text)
             st.copy(draftsByChat = next)
         }
+        draftSyncJobs.remove(chatId)?.cancel()
+        if (text.isBlank()) {
+            viewModelScope.launch { api.saveChatDraft(chatId, "") }
+        } else {
+            draftSyncJobs[chatId] = viewModelScope.launch {
+                delay(900L)
+                api.saveChatDraft(chatId, text)
+            }
+        }
+    }
+
+    fun loadActiveSessions() {
+        viewModelScope.launch {
+            runCatching { api.listSessions() }
+                .onSuccess { list -> _state.update { it.copy(activeSessions = list) } }
+                .onFailure { err ->
+                    _state.update { it.copy(error = err.message ?: "Не удалось загрузить сессии") }
+                }
+        }
+    }
+
+    fun revokeSession(familyId: String) {
+        viewModelScope.launch {
+            runCatching { api.revokeSession(familyId) }
+                .onSuccess {
+                    _state.update { st ->
+                        st.copy(
+                            activeSessions = st.activeSessions.filterNot { it.familyId == familyId },
+                            error = "Сессия завершена",
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(error = err.message ?: "Не удалось завершить сессию") }
+                }
+        }
+    }
+
+    fun revokeOtherSessions() {
+        viewModelScope.launch {
+            runCatching { api.revokeOtherSessions() }
+                .onSuccess { count ->
+                    loadActiveSessions()
+                    _state.update { it.copy(error = "Завершено сессий: $count") }
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(error = err.message ?: "Не удалось завершить остальные сессии") }
+                }
+        }
     }
 
     fun toggleChatNotifications(chatId: Long) {
@@ -1195,6 +1278,8 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
         screenReceiver.stop()
         wsClient.stop()
         inFlightOrFailedImages.clear()
+        draftSyncJobs.values.forEach { it.cancel() }
+        draftSyncJobs.clear()
         sessionStore.clearDrafts()
         MessengerService.clearAllMessageNotifications(getApplication())
         MessengerService.stop(getApplication())

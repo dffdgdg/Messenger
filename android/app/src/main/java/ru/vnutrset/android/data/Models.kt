@@ -180,6 +180,42 @@ data class ThreadDto(
 )
 
 @Serializable
+data class ActiveSessionDto(
+    @SerialName("family_id") val familyId: String,
+    @SerialName("created_at") val createdAt: String = "",
+    @SerialName("last_active_at") val lastActiveAt: String = "",
+    @SerialName("expires_at") val expiresAt: String = "",
+    @SerialName("is_current") val isCurrent: Boolean = false,
+)
+
+@Serializable
+data class RevokeOtherSessionsResponse(
+    @SerialName("revoked_count") val revokedCount: Long = 0,
+)
+
+@Serializable
+data class ChatFolderDto(
+    val id: Long = 0,
+    val name: String,
+    @SerialName("chat_ids") val chatIds: List<Long> = emptyList(),
+)
+
+@Serializable
+data class WorkspaceStateDto(
+    val folders: List<ChatFolderDto> = emptyList(),
+    @SerialName("archived_chat_ids") val archivedChatIds: List<Long> = emptyList(),
+    @SerialName("manual_unread_chat_ids") val manualUnreadChatIds: List<Long> = emptyList(),
+    val drafts: Map<String, String> = emptyMap(),
+)
+
+@Serializable
+data class UpdateUserChatStateRequest(
+    @SerialName("is_archived") val isArchived: Boolean? = null,
+    @SerialName("is_manual_unread") val isManualUnread: Boolean? = null,
+    @SerialName("draft_text") val draftText: String? = null,
+)
+
+@Serializable
 data class CreatePollRequest(
     val question: String,
     val options: List<String>,

@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -30,6 +31,7 @@ import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.People
@@ -53,6 +55,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -109,22 +112,48 @@ fun ChatsScreen(
     onSetTheme: (String) -> Unit,
     onRefreshCacheSize: () -> Unit,
     onClearCache: () -> Unit,
+    onLoadSessions: () -> Unit,
+    onRevokeSession: (String) -> Unit,
+    onRevokeOtherSessions: () -> Unit,
     onLogout: () -> Unit,
 ) {
     var tab by remember { mutableIntStateOf(0) }
     var query by remember { mutableStateOf("") }
+    var chatFilter by remember { mutableStateOf("all") }
     var statusDialogOpen by remember { mutableStateOf(false) }
+    var sessionsDialogOpen by remember { mutableStateOf(false) }
     var createGroupOpen by remember { mutableStateOf(false) }
     val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) onUploadMyAvatar(uri)
     }
 
-    val filteredChats = remember(state.chats, state.users, query) {
+    val filteredChats = remember(
+        state.chats,
+        state.users,
+        query,
+        chatFilter,
+        state.archivedChatIds,
+        state.manualUnreadChatIds,
+        state.folders,
+    ) {
         val q = query.trim().lowercase()
-        if (q.isEmpty()) {
-            state.chats
-        } else {
-            state.chats.filter { it.title(state.users).lowercase().contains(q) }
+        state.chats.filter { chat ->
+            val matchesQuery = q.isEmpty() || chat.title(state.users).lowercase().contains(q)
+            val isArchived = state.archivedChatIds.contains(chat.id)
+            val matchesFilter = when {
+                chatFilter == "all" -> !isArchived
+                chatFilter == "unread" -> !isArchived && (chat.unreadCount > 0 || state.manualUnreadChatIds.contains(chat.id))
+                chatFilter == "groups" -> chat.chatType == "group"
+                chatFilter == "depts" -> chat.chatType == "department" || chat.chatType == "department_heads"
+                chatFilter == "archive" -> isArchived
+                chatFilter.startsWith("folder_") -> {
+                    val fid = chatFilter.removePrefix("folder_").toLongOrNull()
+                    val folder = state.folders.find { it.id == fid }
+                    folder?.chatIds?.contains(chat.id) == true
+                }
+                else -> true
+            }
+            matchesQuery && matchesFilter
         }
     }
     val filteredUsers = remember(state.users, state.currentUser, query) {
@@ -273,6 +302,35 @@ fun ChatsScreen(
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 8.dp),
                 )
+            }
+            if (tab == 0) {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .padding(bottom = 6.dp),
+                ) {
+                    val baseFilters = mutableListOf(
+                        "all" to "Все",
+                        "unread" to "Непроч.",
+                        "groups" to "Группы",
+                        "depts" to "Отделы",
+                    )
+                    if (state.archivedChatIds.isNotEmpty()) {
+                        baseFilters += "archive" to "Архив"
+                    }
+                    state.folders.forEach { folder ->
+                        baseFilters += "folder_${folder.id}" to folder.name
+                    }
+                    items(baseFilters, key = { it.first }) { (key, label) ->
+                        FilterChip(
+                            selected = chatFilter == key,
+                            onClick = { chatFilter = key },
+                            label = { Text(label) },
+                        )
+                    }
+                }
             }
 
             when (tab) {
@@ -483,10 +541,67 @@ fun ChatsScreen(
                             Text("Очистить")
                         }
                     }
+                    OutlinedButton(
+                        onClick = {
+                            sessionsDialogOpen = true
+                            onLoadSessions()
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Активные сессии")
+                    }
                 }
             },
             confirmButton = {
                 TextButton(onClick = { statusDialogOpen = false }) { Text("Закрыть") }
+            },
+        )
+    }
+
+    if (sessionsDialogOpen) {
+        AlertDialog(
+            onDismissRequest = { sessionsDialogOpen = false },
+            title = { Text("Активные сессии") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (state.activeSessions.isEmpty()) {
+                        Text("Сессии загружаются…", color = TextSecondary)
+                    } else {
+                        LazyColumn(modifier = Modifier.heightIn(max = 260.dp)) {
+                            items(state.activeSessions, key = { it.familyId }) { sess ->
+                                val lastSeen = sess.lastActiveAt.replace("T", " ").take(16)
+                                ListItem(
+                                    headlineContent = {
+                                        Text(
+                                            text = if (sess.isCurrent) "Это устройство" else "Устройство #${sess.familyId.take(6)}",
+                                            fontWeight = if (sess.isCurrent) FontWeight.Bold else FontWeight.Normal,
+                                            color = if (sess.isCurrent) BrandGreen else TextPrimary,
+                                        )
+                                    },
+                                    supportingContent = { Text("Активность: $lastSeen") },
+                                    trailingContent = {
+                                        if (!sess.isCurrent) {
+                                            IconButton(onClick = { onRevokeSession(sess.familyId) }) {
+                                                Icon(Icons.Default.Delete, contentDescription = "Отозвать", tint = DangerRed)
+                                            }
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                        if (state.activeSessions.size > 1) {
+                            Button(
+                                onClick = onRevokeOtherSessions,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Завершить остальные")
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { sessionsDialogOpen = false }) { Text("Закрыть") }
             },
         )
     }
@@ -584,7 +699,8 @@ private fun ChatRow(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        if (chat.unreadCount > 0) {
+        val manualUnread = state.manualUnreadChatIds.contains(chat.id)
+        if (chat.unreadCount > 0 || manualUnread) {
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(999.dp))
@@ -592,7 +708,11 @@ private fun ChatRow(
                     .padding(horizontal = 8.dp, vertical = 3.dp),
             ) {
                 Text(
-                    text = if (chat.unreadCount > 99) "99+" else chat.unreadCount.toString(),
+                    text = when {
+                        chat.unreadCount > 99 -> "99+"
+                        chat.unreadCount > 0 -> chat.unreadCount.toString()
+                        else -> "•"
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     color = Color.White,
                     fontWeight = FontWeight.Bold,

@@ -201,6 +201,11 @@ data class ChatFolderDto(
 )
 
 @Serializable
+data class ReplaceFoldersRequest(
+    val folders: List<ChatFolderDto>,
+)
+
+@Serializable
 data class WorkspaceStateDto(
     val folders: List<ChatFolderDto> = emptyList(),
     @SerialName("archived_chat_ids") val archivedChatIds: List<Long> = emptyList(),
@@ -499,6 +504,7 @@ sealed interface ServerEvent {
     data class PollUpdated(val chatId: Long, val messageId: Long, val poll: PollDto?) : ServerEvent
     data class ChatUpdated(val chat: ChatDto) : ServerEvent
     data class ChatRemoved(val chatId: Long) : ServerEvent
+    data object WorkspaceStateUpdated : ServerEvent
     data class CallInvited(val state: CallStateDto) : ServerEvent
     data class CallStateUpdated(val state: CallStateDto) : ServerEvent
     data class CallEnded(val ended: CallEndedDto) : ServerEvent

@@ -317,6 +317,26 @@ class ApiClient(private val sessionStore: SessionStore) {
         runCatching { authorizedText("PUT", "/api/v1/users/me/chats/$chatId/state", payload) }
     }
 
+    suspend fun updateChatState(
+        chatId: Long,
+        isArchived: Boolean? = null,
+        isManualUnread: Boolean? = null,
+    ) = withContext(Dispatchers.IO) {
+        val payload = AppJson.encodeToString(
+            UpdateUserChatStateRequest(
+                isArchived = isArchived,
+                isManualUnread = isManualUnread,
+            ),
+        )
+        authorizedText("PUT", "/api/v1/users/me/chats/$chatId/state", payload)
+    }
+
+    suspend fun replaceFolders(folders: List<ChatFolderDto>): List<ChatFolderDto> =
+        withContext(Dispatchers.IO) {
+            val payload = AppJson.encodeToString(ReplaceFoldersRequest(folders = folders))
+            AppJson.decodeFromString(authorizedText("PUT", "/api/v1/users/me/folders", payload))
+        }
+
     suspend fun uploadFile(
         chatId: Long,
         fileName: String,
@@ -805,6 +825,7 @@ class ApiClient(private val sessionStore: SessionStore) {
                 "chat_removed" -> ServerEvent.ChatRemoved(
                     chatId = obj["chat_id"]?.jsonPrimitive?.longOrNull ?: return null,
                 )
+                "workspace_state_updated" -> ServerEvent.WorkspaceStateUpdated
                 "call_invited" -> ServerEvent.CallInvited(
                     AppJson.decodeFromJsonElement<CallStateDto>(obj["state"] ?: return null),
                 )

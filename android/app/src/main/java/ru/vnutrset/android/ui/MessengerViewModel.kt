@@ -1120,6 +1120,111 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun refreshWorkspaceState() {
+        viewModelScope.launch {
+            runCatching { api.getWorkspaceState() }
+                .onSuccess { wsState ->
+                    _state.update { st ->
+                        val mergedDrafts = st.draftsByChat.toMutableMap()
+                        wsState.drafts.forEach { (k, v) ->
+                            val cid = k.toLongOrNull() ?: return@forEach
+                            if (v.isNotBlank() && mergedDrafts[cid].isNullOrBlank()) {
+                                mergedDrafts[cid] = v
+                                sessionStore.setDraft(cid, v)
+                            }
+                        }
+                        st.copy(
+                            folders = wsState.folders,
+                            archivedChatIds = wsState.archivedChatIds.toSet(),
+                            manualUnreadChatIds = wsState.manualUnreadChatIds.toSet(),
+                            draftsByChat = mergedDrafts,
+                        )
+                    }
+                }
+        }
+    }
+
+    fun toggleChatArchived(chatId: Long) {
+        val next = !_state.value.archivedChatIds.contains(chatId)
+        viewModelScope.launch {
+            runCatching { api.updateChatState(chatId, isArchived = next) }
+                .onSuccess {
+                    _state.update { st ->
+                        val set = if (next) st.archivedChatIds + chatId else st.archivedChatIds - chatId
+                        st.copy(
+                            archivedChatIds = set,
+                            error = if (next) "Чат в архиве" else "Чат возвращён из архива",
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(error = err.message ?: "Не удалось обновить архив") }
+                }
+        }
+    }
+
+    fun toggleChatManualUnread(chatId: Long) {
+        val next = !_state.value.manualUnreadChatIds.contains(chatId)
+        viewModelScope.launch {
+            runCatching { api.updateChatState(chatId, isManualUnread = next) }
+                .onSuccess {
+                    _state.update { st ->
+                        val set = if (next) st.manualUnreadChatIds + chatId else st.manualUnreadChatIds - chatId
+                        st.copy(manualUnreadChatIds = set)
+                    }
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(error = err.message ?: "Не удалось обновить отметку") }
+                }
+        }
+    }
+
+    fun createFolder(name: String) {
+        val clean = name.trim()
+        if (clean.isEmpty()) return
+        val nextFolders = _state.value.folders + ChatFolderDto(id = 0, name = clean, chatIds = emptyList())
+        viewModelScope.launch {
+            runCatching { api.replaceFolders(nextFolders) }
+                .onSuccess { saved ->
+                    _state.update { it.copy(folders = saved, error = "Папка создана") }
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(error = err.message ?: "Не удалось создать папку") }
+                }
+        }
+    }
+
+    fun deleteFolder(folderId: Long) {
+        val nextFolders = _state.value.folders.filterNot { it.id == folderId }
+        viewModelScope.launch {
+            runCatching { api.replaceFolders(nextFolders) }
+                .onSuccess { saved ->
+                    _state.update { it.copy(folders = saved, error = "Папка удалена") }
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(error = err.message ?: "Не удалось удалить папку") }
+                }
+        }
+    }
+
+    fun toggleChatInFolder(chatId: Long, folderId: Long) {
+        val nextFolders = _state.value.folders.map { f ->
+            if (f.id == folderId) {
+                val ids = if (f.chatIds.contains(chatId)) f.chatIds - chatId else f.chatIds + chatId
+                f.copy(chatIds = ids)
+            } else {
+                f
+            }
+        }
+        viewModelScope.launch {
+            runCatching { api.replaceFolders(nextFolders) }
+                .onSuccess { saved -> _state.update { it.copy(folders = saved) } }
+                .onFailure { err ->
+                    _state.update { it.copy(error = err.message ?: "Не удалось обновить папку") }
+                }
+        }
+    }
+
     fun loadActiveSessions() {
         viewModelScope.launch {
             runCatching { api.listSessions() }
@@ -1460,6 +1565,7 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
                     selectedChatId = if (st.selectedChatId == ev.chatId) null else st.selectedChatId,
                 )
             }
+            ServerEvent.WorkspaceStateUpdated -> refreshWorkspaceState()
             is ServerEvent.CallInvited -> {
                 val st = _state.value
                 if (st.activeCall == null && ev.state.initiatorId != st.currentUser?.id) {

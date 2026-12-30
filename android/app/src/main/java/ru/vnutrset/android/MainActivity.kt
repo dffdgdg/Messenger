@@ -163,6 +163,12 @@ class MainActivity : ComponentActivity() {
                                     onLoadSessions = vm::loadActiveSessions,
                                     onRevokeSession = vm::revokeSession,
                                     onRevokeOtherSessions = vm::revokeOtherSessions,
+                                    onToggleArchive = vm::toggleChatArchived,
+                                    onToggleManualUnread = vm::toggleChatManualUnread,
+                                    onToggleChatNotifications = vm::toggleChatNotifications,
+                                    onToggleChatInFolder = vm::toggleChatInFolder,
+                                    onCreateFolder = vm::createFolder,
+                                    onDeleteFolder = vm::deleteFolder,
                                     onLogout = vm::logout,
                                 )
                             }

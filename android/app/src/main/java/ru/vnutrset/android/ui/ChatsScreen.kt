@@ -4,10 +4,12 @@ import android.graphics.Bitmap
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,13 +32,19 @@ import androidx.compose.material.icons.automirrored.filled.CallReceived
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.MarkChatRead
+import androidx.compose.material.icons.filled.MarkChatUnread
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -47,6 +55,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
@@ -115,6 +124,12 @@ fun ChatsScreen(
     onLoadSessions: () -> Unit,
     onRevokeSession: (String) -> Unit,
     onRevokeOtherSessions: () -> Unit,
+    onToggleArchive: (Long) -> Unit,
+    onToggleManualUnread: (Long) -> Unit,
+    onToggleChatNotifications: (Long) -> Unit,
+    onToggleChatInFolder: (Long, Long) -> Unit,
+    onCreateFolder: (String) -> Unit,
+    onDeleteFolder: (Long) -> Unit,
     onLogout: () -> Unit,
 ) {
     var tab by remember { mutableIntStateOf(0) }
@@ -122,6 +137,8 @@ fun ChatsScreen(
     var chatFilter by remember { mutableStateOf("all") }
     var statusDialogOpen by remember { mutableStateOf(false) }
     var sessionsDialogOpen by remember { mutableStateOf(false) }
+    var foldersDialogOpen by remember { mutableStateOf(false) }
+    var menuChat by remember { mutableStateOf<ChatDto?>(null) }
     var createGroupOpen by remember { mutableStateOf(false) }
     val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) onUploadMyAvatar(uri)
@@ -330,6 +347,16 @@ fun ChatsScreen(
                             label = { Text(label) },
                         )
                     }
+                    item("manage_folders") {
+                        FilterChip(
+                            selected = false,
+                            onClick = { foldersDialogOpen = true },
+                            label = { Text("Папки") },
+                            leadingIcon = {
+                                Icon(Icons.Default.CreateNewFolder, contentDescription = null, modifier = Modifier.size(16.dp))
+                            },
+                        )
+                    }
                 }
             }
 
@@ -341,6 +368,7 @@ fun ChatsScreen(
                             state = state,
                             onRequestImage = onRequestImage,
                             onClick = { onOpenChat(chat.id) },
+                            onLongClick = { menuChat = chat },
                         )
                     }
                     if (query.trim().length >= 2 && state.globalSearchResults.isNotEmpty()) {
@@ -451,6 +479,135 @@ fun ChatsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { createGroupOpen = false }) { Text("Отмена") }
+            },
+        )
+    }
+
+    menuChat?.let { target ->
+        val archived = state.archivedChatIds.contains(target.id)
+        val manualUnread = state.manualUnreadChatIds.contains(target.id)
+        val targetTitle = target.title(state.users)
+        ModalBottomSheet(onDismissRequest = { menuChat = null }) {
+            Column(modifier = Modifier.padding(bottom = 24.dp)) {
+                Text(
+                    text = targetTitle,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                )
+                ListItem(
+                    headlineContent = { Text(if (archived) "Убрать из архива" else "В архив") },
+                    leadingContent = {
+                        Icon(if (archived) Icons.Default.Unarchive else Icons.Default.Archive, contentDescription = null)
+                    },
+                    modifier = Modifier.clickable {
+                        onToggleArchive(target.id)
+                        menuChat = null
+                    },
+                )
+                ListItem(
+                    headlineContent = { Text(if (manualUnread) "Снять отметку непрочитанного" else "Пометить непрочитанным") },
+                    leadingContent = {
+                        Icon(
+                            if (manualUnread) Icons.Default.MarkChatRead else Icons.Default.MarkChatUnread,
+                            contentDescription = null,
+                        )
+                    },
+                    modifier = Modifier.clickable {
+                        onToggleManualUnread(target.id)
+                        menuChat = null
+                    },
+                )
+                ListItem(
+                    headlineContent = { Text(if (target.notificationsEnabled) "Выключить звук" else "Включить звук") },
+                    leadingContent = {
+                        Icon(
+                            if (target.notificationsEnabled) Icons.Default.NotificationsOff else Icons.Default.Notifications,
+                            contentDescription = null,
+                        )
+                    },
+                    modifier = Modifier.clickable {
+                        onToggleChatNotifications(target.id)
+                        menuChat = null
+                    },
+                )
+                if (state.folders.isNotEmpty()) {
+                    Text(
+                        text = "ПАПКИ",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextSecondary,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                    )
+                    state.folders.forEach { f ->
+                        val inFolder = f.chatIds.contains(target.id)
+                        ListItem(
+                            headlineContent = { Text(f.name) },
+                            trailingContent = {
+                                Checkbox(
+                                    checked = inFolder,
+                                    onCheckedChange = { onToggleChatInFolder(target.id, f.id) },
+                                )
+                            },
+                            modifier = Modifier.clickable { onToggleChatInFolder(target.id, f.id) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (foldersDialogOpen) {
+        var newFolderName by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { foldersDialogOpen = false },
+            title = { Text("Папки чатов") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = newFolderName,
+                            onValueChange = { newFolderName = it },
+                            label = { Text("Новая папка") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        IconButton(
+                            onClick = {
+                                onCreateFolder(newFolderName)
+                                newFolderName = ""
+                            },
+                            enabled = newFolderName.isNotBlank(),
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = "Добавить", tint = BrandBlue)
+                        }
+                    }
+                    if (state.folders.isEmpty()) {
+                        Text("Папок пока нет", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+                    } else {
+                        LazyColumn(modifier = Modifier.heightIn(max = 220.dp)) {
+                            items(state.folders, key = { it.id }) { f ->
+                                ListItem(
+                                    headlineContent = { Text(f.name) },
+                                    supportingContent = { Text("Чатов: ${f.chatIds.size}") },
+                                    trailingContent = {
+                                        IconButton(
+                                            onClick = {
+                                                if (chatFilter == "folder_${f.id}") chatFilter = "all"
+                                                onDeleteFolder(f.id)
+                                            },
+                                        ) {
+                                            Icon(Icons.Default.Delete, contentDescription = "Удалить", tint = DangerRed)
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { foldersDialogOpen = false }) { Text("Готово") }
             },
         )
     }
@@ -637,12 +794,14 @@ private fun GlobalHitRow(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ChatRow(
     chat: ChatDto,
     state: UiState,
     onRequestImage: (String) -> Unit,
     onClick: () -> Unit,
+    onLongClick: () -> Unit,
 ) {
     val title = chat.title(state.users)
     val peer = chat.peerUserId?.let { state.users[it] }
@@ -660,7 +819,10 @@ private fun ChatRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick,
+            )
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

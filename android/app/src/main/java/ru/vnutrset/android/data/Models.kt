@@ -199,6 +199,50 @@ data class CallJoinCredentialsDto(
 )
 
 @Serializable
+data class EditMessageRequest(
+    val content: String,
+)
+
+@Serializable
+data class SearchMessagesRequest(
+    val query: String,
+    @SerialName("before_id") val beforeId: Long? = null,
+    val limit: Int? = 30,
+)
+
+@Serializable
+data class SearchResultsDto(
+    val items: List<MessageDto> = emptyList(),
+    @SerialName("has_older") val hasOlder: Boolean = false,
+)
+
+@Serializable
+data class CallHistoryItemDto(
+    @SerialName("call_id") val callId: String,
+    @SerialName("chat_id") val chatId: Long,
+    @SerialName("initiator_id") val initiatorId: Long? = null,
+    @SerialName("started_at") val startedAt: String = "",
+    @SerialName("duration_seconds") val durationSeconds: Int = 0,
+    val direction: String = "outgoing",
+    @SerialName("is_active") val isActive: Boolean = false,
+    @SerialName("joined_user_ids") val joinedUserIds: List<Long> = emptyList(),
+)
+
+@Serializable
+data class CallChatMessageDto(
+    val id: String,
+    @SerialName("call_id") val callId: String,
+    @SerialName("sender_id") val senderId: Long,
+    val content: String,
+    @SerialName("created_at") val createdAt: String = "",
+)
+
+@Serializable
+data class SendCallChatMessageRequest(
+    val content: String,
+)
+
+@Serializable
 data class PendingUploadDto(
     @SerialName("upload_token") val uploadToken: String,
     @SerialName("file_name") val fileName: String,
@@ -285,6 +329,14 @@ sealed interface ServerEvent {
         val chatId: Long,
         val messageId: Long,
         val reactions: List<MessageReactionDto>,
+    ) : ServerEvent
+    data class UserTyping(
+        val chatId: Long,
+        val userId: Long,
+        val isTyping: Boolean,
+    ) : ServerEvent
+    data class CallChatMessage(
+        val message: CallChatMessageDto,
     ) : ServerEvent
     data class UnreadCountUpdated(val chatId: Long, val unreadCount: Long) : ServerEvent
     data class PresenceChanged(val userId: Long, val isOnline: Boolean) : ServerEvent

@@ -57,6 +57,11 @@ class RealtimeWsClient(
         socket?.send(json)
     }
 
+    fun sendTyping(chatId: Long, isTyping: Boolean) {
+        val json = """{"type":"typing","chat_id":$chatId,"is_typing":$isTyping}"""
+        socket?.send(json)
+    }
+
     private suspend fun connectOnce(): Boolean {
         val ticket = api.issueWsTicket()
         val url = "${api.wsBaseUrl()}/ws/v1?ticket=$ticket"

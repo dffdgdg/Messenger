@@ -4,9 +4,11 @@ import android.graphics.Bitmap
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,20 +31,26 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -65,12 +73,16 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import ru.vnutrset.android.data.MessageDto
 import ru.vnutrset.android.data.MessageFileDto
+
+private val QUICK_REACTIONS = listOf("👍", "❤️", "😂", "😮", "🔥", "🎉")
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -80,6 +92,11 @@ fun ChatFeedScreen(
     onBack: () -> Unit,
     onLoadOlder: () -> Unit,
     onSend: (String, Long?) -> Unit,
+    onEditMessage: (Long, String) -> Unit,
+    onDeleteMessage: (Long) -> Unit,
+    onTyping: () -> Unit,
+    onSearch: (String) -> Unit,
+    onClearSearch: () -> Unit,
     onToggleReaction: (Long, String) -> Unit,
     onRequestImage: (String) -> Unit,
     onAttachDocument: (Uri) -> Unit,
@@ -94,21 +111,35 @@ fun ChatFeedScreen(
 ) {
     val chat = state.chats.find { it.id == chatId }
     val title = chat?.title(state.users) ?: "Чат #$chatId"
-    val messages = state.messagesByChat[chatId].orEmpty()
+    val typingUsers = state.typingByChat[chatId].orEmpty()
+    val typingSubtitle = when {
+        typingUsers.isEmpty() -> null
+        typingUsers.size == 1 -> "${state.users[typingUsers.first()]?.name ?: "Собеседник"} печатает…"
+        else -> "Печатают (${typingUsers.size})…"
+    }
+
+    val searchResults = state.searchResultsByChat[chatId]
+    val displayedMessages = searchResults ?: state.messagesByChat[chatId].orEmpty()
     val pendingUploads = state.pendingUploadsByChat[chatId].orEmpty()
-    val hasOlder = state.hasOlderByChat[chatId] ?: false
+    val hasOlder = searchResults == null && (state.hasOlderByChat[chatId] ?: false)
     val listState = rememberLazyListState()
+    val clipboard = LocalClipboardManager.current
+
     var draft by remember(chatId) { mutableStateOf("") }
     var replyTo by remember(chatId) { mutableStateOf<MessageDto?>(null) }
+    var editingMsg by remember(chatId) { mutableStateOf<MessageDto?>(null) }
+    var menuMsg by remember { mutableStateOf<MessageDto?>(null) }
     var lightboxBmp by remember { mutableStateOf<Bitmap?>(null) }
+    var searchOpen by remember(chatId) { mutableStateOf(false) }
+    var searchQuery by remember(chatId) { mutableStateOf("") }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) onAttachDocument(uri)
     }
 
-    LaunchedEffect(messages.size) {
-        if (messages.isNotEmpty()) {
-            listState.animateScrollToItem(messages.lastIndex)
+    LaunchedEffect(displayedMessages.size, searchResults == null) {
+        if (searchResults == null && displayedMessages.isNotEmpty()) {
+            listState.animateScrollToItem(displayedMessages.lastIndex)
         }
     }
 
@@ -120,8 +151,35 @@ fun ChatFeedScreen(
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Назад")
                     }
                 },
-                title = { Text(title, fontWeight = FontWeight.SemiBold) },
+                title = {
+                    Column {
+                        Text(title, fontWeight = FontWeight.SemiBold)
+                        if (typingSubtitle != null) {
+                            Text(
+                                text = typingSubtitle,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = BrandGreen,
+                            )
+                        }
+                    }
+                },
                 actions = {
+                    IconButton(
+                        onClick = {
+                            if (searchOpen) {
+                                searchOpen = false
+                                searchQuery = ""
+                                onClearSearch()
+                            } else {
+                                searchOpen = true
+                            }
+                        },
+                    ) {
+                        Icon(
+                            if (searchOpen) Icons.Default.Close else Icons.Default.Search,
+                            contentDescription = "Поиск в чате",
+                        )
+                    }
                     IconButton(onClick = onStartOrJoinCall) {
                         Icon(
                             Icons.Default.Call,
@@ -139,7 +197,27 @@ fun ChatFeedScreen(
                     .background(SurfaceDark)
                     .padding(horizontal = 10.dp, vertical = 8.dp),
             ) {
-                replyTo?.let { r ->
+                editingMsg?.let { em ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Редактирование: ${em.content?.take(48).orEmpty()}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = BrandGreen,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(
+                            onClick = {
+                                editingMsg = null
+                                draft = ""
+                            },
+                        ) { Text("×") }
+                    }
+                } ?: replyTo?.let { r ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -224,18 +302,27 @@ fun ChatFeedScreen(
                         }
                         OutlinedTextField(
                             value = draft,
-                            onValueChange = { draft = it },
-                            placeholder = { Text("Сообщение…") },
+                            onValueChange = {
+                                draft = it
+                                if (it.isNotBlank()) onTyping()
+                            },
+                            placeholder = { Text(if (editingMsg != null) "Новый текст…" else "Сообщение…") },
                             maxLines = 4,
                             modifier = Modifier.weight(1f),
                         )
                         Spacer(Modifier.width(4.dp))
-                        if (draft.isNotBlank() || pendingUploads.isNotEmpty()) {
+                        if (draft.isNotBlank() || pendingUploads.isNotEmpty() || editingMsg != null) {
                             IconButton(
                                 onClick = {
-                                    onSend(draft, replyTo?.id)
+                                    val em = editingMsg
+                                    if (em != null) {
+                                        onEditMessage(em.id, draft)
+                                        editingMsg = null
+                                    } else {
+                                        onSend(draft, replyTo?.id)
+                                        replyTo = null
+                                    }
                                     draft = ""
-                                    replyTo = null
                                 },
                             ) {
                                 Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Отправить", tint = BrandBlue)
@@ -255,6 +342,34 @@ fun ChatFeedScreen(
                 .fillMaxSize()
                 .padding(padding),
         ) {
+            if (searchOpen) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(SurfaceDark)
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = {
+                            searchQuery = it
+                            onSearch(it)
+                        },
+                        placeholder = { Text("Поиск по сообщениям…") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (searchResults != null) {
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "${searchResults.size}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextSecondary,
+                        )
+                    }
+                }
+            }
             if (state.activeCallChat != null) {
                 Row(
                     modifier = Modifier
@@ -289,13 +404,26 @@ fun ChatFeedScreen(
                         }
                     }
                 }
-                items(messages, key = { it.id }) { msg ->
+                if (searchResults != null && searchResults.isEmpty()) {
+                    item(key = "search_empty") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(24.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("Ничего не найдено", color = TextSecondary)
+                        }
+                    }
+                }
+                items(displayedMessages, key = { it.id }) { msg ->
                     val isMine = msg.senderId == state.currentUser?.id
                     MessageBubble(
                         msg = msg,
                         isMine = isMine,
                         state = state,
                         onReply = { replyTo = msg },
+                        onOpenMenu = { if (!msg.isDeleted) menuMsg = msg },
                         onToggleReaction = { emoji -> onToggleReaction(msg.id, emoji) },
                         onRequestImage = onRequestImage,
                         onOpenLightbox = { lightboxBmp = it },
@@ -309,17 +437,88 @@ fun ChatFeedScreen(
         }
     }
 
+    menuMsg?.let { msg ->
+        val isMine = msg.senderId == state.currentUser?.id
+        ModalBottomSheet(onDismissRequest = { menuMsg = null }) {
+            Column(modifier = Modifier.padding(bottom = 24.dp)) {
+                LazyRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                ) {
+                    items(QUICK_REACTIONS) { emoji ->
+                        Text(
+                            text = emoji,
+                            style = MaterialTheme.typography.headlineSmall,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable {
+                                    onToggleReaction(msg.id, emoji)
+                                    menuMsg = null
+                                }
+                                .padding(8.dp),
+                        )
+                    }
+                }
+                ListItem(
+                    headlineContent = { Text("Ответить") },
+                    leadingContent = { Icon(Icons.AutoMirrored.Filled.Reply, contentDescription = null) },
+                    modifier = Modifier.clickable {
+                        editingMsg = null
+                        replyTo = msg
+                        menuMsg = null
+                    },
+                )
+                if (!msg.content.isNullOrBlank()) {
+                    ListItem(
+                        headlineContent = { Text("Копировать текст") },
+                        leadingContent = { Icon(Icons.Default.ContentCopy, contentDescription = null) },
+                        modifier = Modifier.clickable {
+                            clipboard.setText(AnnotatedString(msg.content))
+                            menuMsg = null
+                        },
+                    )
+                }
+                if (isMine && !msg.content.isNullOrBlank() && msg.voice == null) {
+                    ListItem(
+                        headlineContent = { Text("Редактировать") },
+                        leadingContent = { Icon(Icons.Default.Edit, contentDescription = null) },
+                        modifier = Modifier.clickable {
+                            replyTo = null
+                            editingMsg = msg
+                            draft = msg.content
+                            menuMsg = null
+                        },
+                    )
+                }
+                if (isMine) {
+                    ListItem(
+                        headlineContent = { Text("Удалить", color = DangerRed) },
+                        leadingContent = { Icon(Icons.Default.Delete, contentDescription = null, tint = DangerRed) },
+                        modifier = Modifier.clickable {
+                            onDeleteMessage(msg.id)
+                            menuMsg = null
+                        },
+                    )
+                }
+            }
+        }
+    }
+
     lightboxBmp?.let { bmp ->
         ZoomImageDialog(bitmap = bmp, onDismiss = { lightboxBmp = null })
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MessageBubble(
     msg: MessageDto,
     isMine: Boolean,
     state: UiState,
     onReply: () -> Unit,
+    onOpenMenu: () -> Unit,
     onToggleReaction: (String) -> Unit,
     onRequestImage: (String) -> Unit,
     onOpenLightbox: (Bitmap) -> Unit,
@@ -340,7 +539,10 @@ private fun MessageBubble(
             shape = RoundedCornerShape(14.dp),
             modifier = Modifier
                 .widthIn(max = 310.dp)
-                .clickable(onClick = onReply),
+                .combinedClickable(
+                    onClick = onReply,
+                    onLongClick = onOpenMenu,
+                ),
         ) {
             Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                 if (!isMine && msg.kind != "system") {

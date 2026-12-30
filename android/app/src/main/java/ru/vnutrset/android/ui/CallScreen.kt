@@ -14,11 +14,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
@@ -26,9 +30,12 @@ import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -55,6 +62,7 @@ import ru.vnutrset.android.data.PresentationKind
 
 private val POKER_CARDS = listOf("1", "2", "3", "5", "8", "13", "21", "?")
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CallScreen(
     state: UiState,
@@ -63,6 +71,7 @@ fun CallScreen(
     onTimerToggle: () -> Unit,
     onPokerVote: (String) -> Unit,
     onPokerReveal: () -> Unit,
+    onSendCallChat: (String) -> Unit,
     onLeave: () -> Unit,
     onEndForAll: () -> Unit,
 ) {
@@ -70,6 +79,8 @@ fun CallScreen(
     val chatTitle = state.chats.find { it.id == call.chatId }?.title(state.users) ?: "Звонок"
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
+    var chatOpen by remember { mutableStateOf(false) }
+    var chatDraft by remember { mutableStateOf("") }
 
     Column(
         modifier = Modifier
@@ -228,6 +239,15 @@ fun CallScreen(
                 Icon(Icons.Default.VolumeUp, contentDescription = "Динамик", tint = Color.White)
             }
             IconButton(
+                onClick = { chatOpen = true },
+                modifier = Modifier
+                    .size(56.dp)
+                    .clip(CircleShape)
+                    .background(SurfaceAlt),
+            ) {
+                Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = "Чат звонка", tint = Color.White)
+            }
+            IconButton(
                 onClick = onLeave,
                 modifier = Modifier
                     .size(56.dp)
@@ -244,6 +264,68 @@ fun CallScreen(
                 modifier = Modifier.align(Alignment.CenterHorizontally),
             ) {
                 Text("Завершить для всех", color = DangerRed)
+            }
+        }
+    }
+
+    if (chatOpen) {
+        ModalBottomSheet(onDismissRequest = { chatOpen = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+            ) {
+                Text("Чат звонка", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(8.dp))
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(260.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (state.callChatMessages.isEmpty()) {
+                        item("empty") { Text("Сообщений пока нет", color = TextSecondary) }
+                    }
+                    items(state.callChatMessages, key = { it.id }) { m ->
+                        val name = state.users[m.senderId]?.displayName() ?: "#${m.senderId}"
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(SurfaceAlt)
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                        ) {
+                            Text(name, style = MaterialTheme.typography.labelSmall, color = BrandGreen)
+                            Text(m.content, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 20.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedTextField(
+                        value = chatDraft,
+                        onValueChange = { chatDraft = it },
+                        placeholder = { Text("Сообщение в звонок…") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    IconButton(
+                        onClick = {
+                            if (chatDraft.isNotBlank()) {
+                                onSendCallChat(chatDraft)
+                                chatDraft = ""
+                            }
+                        },
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Отправить", tint = BrandBlue)
+                    }
+                }
             }
         }
     }

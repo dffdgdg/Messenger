@@ -25,6 +25,8 @@ import ru.vnutrset.android.data.AppUpdateManifest
 import ru.vnutrset.android.data.AppUpdater
 import ru.vnutrset.android.data.BoardElementDto
 import ru.vnutrset.android.data.BoardOpEvent
+import ru.vnutrset.android.data.CallChatMessageDto
+import ru.vnutrset.android.data.CallHistoryItemDto
 import ru.vnutrset.android.data.CallPresentationDto
 import ru.vnutrset.android.data.CallStateDto
 import ru.vnutrset.android.data.ChatDto
@@ -63,6 +65,10 @@ data class UiState(
     val recordingVoice: Boolean = false,
     val recordingElapsedMs: Int = 0,
     val voicePlay: VoicePlayState = VoicePlayState(),
+    val typingByChat: Map<Long, Set<Long>> = emptyMap(),
+    val searchResultsByChat: Map<Long, List<MessageDto>?> = emptyMap(),
+    val callHistory: List<CallHistoryItemDto> = emptyList(),
+    val callChatMessages: List<CallChatMessageDto> = emptyList(),
     val activeCallChat: CallStateDto? = null,
     val incomingCall: CallStateDto? = null,
     val activeCall: CallStateDto? = null,
@@ -96,6 +102,8 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
     private var recordingTicker: Job? = null
     private var ringtone: Ringtone? = null
     private var pendingDeepLinkChatId: Long? = null
+    private var lastTypingSentMs: Long = 0L
+    private val typingExpiryJobs = mutableMapOf<Pair<Long, Long>, Job>()
 
     private val _state = MutableStateFlow(
         UiState(
@@ -226,12 +234,20 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
             runCatching {
                 val users = api.listUsers().associateBy { it.id }
                 val chats = api.listChats()
-                users to chats
-            }.onSuccess { (users, chats) ->
-                _state.update { it.copy(users = users, chats = chats, error = null) }
+                val history = runCatching { api.listCallHistory() }.getOrDefault(emptyList())
+                Triple(users, chats, history)
+            }.onSuccess { (users, chats, history) ->
+                _state.update { it.copy(users = users, chats = chats, callHistory = history, error = null) }
             }.onFailure { err ->
                 _state.update { it.copy(error = err.message) }
             }
+        }
+    }
+
+    fun refreshCallHistory() {
+        viewModelScope.launch {
+            runCatching { api.listCallHistory() }
+                .onSuccess { list -> _state.update { it.copy(callHistory = list) } }
         }
     }
 
@@ -463,6 +479,79 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun editMessage(chatId: Long, messageId: Long, newContent: String) {
+        val trimmed = newContent.trim()
+        if (trimmed.isEmpty()) return
+        viewModelScope.launch {
+            runCatching { api.editMessage(chatId, messageId, trimmed) }
+                .onSuccess { updated -> upsertMessage(updated) }
+                .onFailure { err -> _state.update { it.copy(error = err.message ?: "Не удалось изменить сообщение") } }
+        }
+    }
+
+    fun deleteMessage(chatId: Long, messageId: Long) {
+        viewModelScope.launch {
+            runCatching { api.deleteMessage(chatId, messageId) }
+                .onSuccess {
+                    _state.update { st ->
+                        val list = st.messagesByChat[chatId]?.filterNot { it.id == messageId } ?: return@update st
+                        st.copy(messagesByChat = st.messagesByChat + (chatId to list))
+                    }
+                }
+                .onFailure { err -> _state.update { it.copy(error = err.message ?: "Не удалось удалить сообщение") } }
+        }
+    }
+
+    fun notifyTyping(chatId: Long) {
+        val now = System.currentTimeMillis()
+        if (now - lastTypingSentMs < 2_500L) return
+        lastTypingSentMs = now
+        wsClient.sendTyping(chatId, true)
+    }
+
+    fun searchInChat(chatId: Long, query: String) {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) {
+            clearChatSearch(chatId)
+            return
+        }
+        viewModelScope.launch {
+            runCatching { api.searchInChat(chatId, trimmed) }
+                .onSuccess { items ->
+                    _state.update { st ->
+                        st.copy(searchResultsByChat = st.searchResultsByChat + (chatId to items))
+                    }
+                }
+                .onFailure { err -> _state.update { it.copy(error = err.message ?: "Ошибка поиска") } }
+        }
+    }
+
+    fun clearChatSearch(chatId: Long) {
+        _state.update { st ->
+            st.copy(searchResultsByChat = st.searchResultsByChat - chatId)
+        }
+    }
+
+    fun sendCallChatMessage(text: String) {
+        val callId = _state.value.activeCall?.callId ?: return
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return
+        viewModelScope.launch {
+            runCatching { api.sendCallChat(callId, trimmed) }
+                .onSuccess { msg ->
+                    _state.update { st ->
+                        val next = if (st.callChatMessages.any { it.id == msg.id }) {
+                            st.callChatMessages
+                        } else {
+                            st.callChatMessages + msg
+                        }
+                        st.copy(callChatMessages = next)
+                    }
+                }
+                .onFailure { err -> _state.update { it.copy(error = err.message) } }
+        }
+    }
+
     fun ensureImageLoaded(url: String) {
         if (_state.value.imageCache.containsKey(url)) return
         viewModelScope.launch {
@@ -532,6 +621,7 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun enterCall(call: CallStateDto) {
         stopRingtone()
         val pres = runCatching { api.getPresentation(call.callId) }.getOrNull()
+        val callChat = runCatching { api.listCallChat(call.callId) }.getOrDefault(emptyList())
         val board = if (pres?.kind is PresentationKind.Whiteboard) {
             runCatching { api.listCallBoard(call.callId) }.getOrDefault(emptyList())
         } else {
@@ -542,6 +632,7 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
                 incomingCall = null,
                 activeCall = call,
                 presentation = pres,
+                callChatMessages = callChat,
                 boardElements = board,
                 callMuted = false,
                 callSpeaker = true,
@@ -578,6 +669,7 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
             it.copy(
                 activeCall = null,
                 presentation = null,
+                callChatMessages = emptyList(),
                 boardElements = emptyList(),
                 screenFrame = null,
                 speakingUsers = emptySet(),
@@ -643,6 +735,35 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
                 } ?: return@update st
                 st.copy(messagesByChat = st.messagesByChat + (ev.chatId to list))
             }
+            is ServerEvent.UserTyping -> {
+                if (ev.userId == _state.value.currentUser?.id) return
+                val key = ev.chatId to ev.userId
+                typingExpiryJobs.remove(key)?.cancel()
+                _state.update { st ->
+                    val cur = st.typingByChat[ev.chatId].orEmpty()
+                    val next = if (ev.isTyping) cur + ev.userId else cur - ev.userId
+                    st.copy(typingByChat = st.typingByChat + (ev.chatId to next))
+                }
+                if (ev.isTyping) {
+                    typingExpiryJobs[key] = viewModelScope.launch {
+                        delay(5_000L)
+                        _state.update { st ->
+                            val cur = st.typingByChat[ev.chatId].orEmpty()
+                            st.copy(typingByChat = st.typingByChat + (ev.chatId to (cur - ev.userId)))
+                        }
+                    }
+                }
+            }
+            is ServerEvent.CallChatMessage -> {
+                if (_state.value.activeCall?.callId != ev.message.callId) return
+                _state.update { st ->
+                    if (st.callChatMessages.any { it.id == ev.message.id }) {
+                        st
+                    } else {
+                        st.copy(callChatMessages = st.callChatMessages + ev.message)
+                    }
+                }
+            }
             is ServerEvent.UnreadCountUpdated -> _state.update { st ->
                 st.copy(chats = st.chats.map { if (it.id == ev.chatId) it.copy(unreadCount = ev.unreadCount) else it })
             }
@@ -693,10 +814,12 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
                         incomingCall = if (cur.incomingCall?.callId == ev.ended.callId) null else cur.incomingCall,
                         activeCallChat = if (cur.activeCallChat?.callId == ev.ended.callId) null else cur.activeCallChat,
                         presentation = if (cur.activeCall?.callId == ev.ended.callId) null else cur.presentation,
+                        callChatMessages = if (cur.activeCall?.callId == ev.ended.callId) emptyList() else cur.callChatMessages,
                         boardElements = if (cur.activeCall?.callId == ev.ended.callId) emptyList() else cur.boardElements,
                         screenFrame = if (cur.activeCall?.callId == ev.ended.callId) null else cur.screenFrame,
                     )
                 }
+                refreshCallHistory()
             }
             is ServerEvent.CallParticipantState -> _state.update { st ->
                 if (st.activeCall?.callId != ev.callId) return@update st

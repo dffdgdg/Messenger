@@ -233,6 +233,43 @@ class ApiClient(private val sessionStore: SessionStore) {
             authorizedText("POST", "/api/v1/chats/$chatId/messages/$messageId/reactions", payload)
         }
 
+    suspend fun editMessage(chatId: Long, messageId: Long, content: String): MessageDto =
+        withContext(Dispatchers.IO) {
+            val payload = AppJson.encodeToString(EditMessageRequest(content.trim()))
+            val raw = authorizedText("PUT", "/api/v1/chats/$chatId/messages/$messageId", payload)
+            AppJson.decodeFromString(raw)
+        }
+
+    suspend fun deleteMessage(chatId: Long, messageId: Long) = withContext(Dispatchers.IO) {
+        authorizedText("DELETE", "/api/v1/chats/$chatId/messages/$messageId", null)
+    }
+
+    suspend fun searchInChat(chatId: Long, query: String): List<MessageDto> =
+        withContext(Dispatchers.IO) {
+            val payload = AppJson.encodeToString(SearchMessagesRequest(query = query.trim(), limit = 30))
+            val raw = authorizedText("POST", "/api/v1/chats/$chatId/search", payload)
+            AppJson.decodeFromString<SearchResultsDto>(raw).items
+        }
+
+    suspend fun listCallHistory(filter: String = "all"): List<CallHistoryItemDto> =
+        withContext(Dispatchers.IO) {
+            val raw = authorizedText("GET", "/api/v1/calls/history?filter=$filter&limit=50", null)
+            AppJson.decodeFromString(raw)
+        }
+
+    suspend fun listCallChat(callId: String): List<CallChatMessageDto> =
+        withContext(Dispatchers.IO) {
+            val raw = authorizedText("GET", "/api/v1/calls/$callId/chat", null)
+            AppJson.decodeFromString(raw)
+        }
+
+    suspend fun sendCallChat(callId: String, content: String): CallChatMessageDto =
+        withContext(Dispatchers.IO) {
+            val payload = AppJson.encodeToString(SendCallChatMessageRequest(content.trim()))
+            val raw = authorizedText("POST", "/api/v1/calls/$callId/chat", payload)
+            AppJson.decodeFromString(raw)
+        }
+
     suspend fun getActiveCall(chatId: Long): CallStateDto? = withContext(Dispatchers.IO) {
         val raw = authorizedText("GET", "/api/v1/chats/$chatId/calls/active", null).trim()
         if (raw.isEmpty() || raw == "null") null else AppJson.decodeFromString(raw)
@@ -519,6 +556,14 @@ class ApiClient(private val sessionStore: SessionStore) {
                 "unread_count_updated" -> ServerEvent.UnreadCountUpdated(
                     chatId = obj["chat_id"]?.jsonPrimitive?.longOrNull ?: return null,
                     unreadCount = obj["unread_count"]?.jsonPrimitive?.longOrNull ?: 0L,
+                )
+                "user_typing" -> ServerEvent.UserTyping(
+                    chatId = obj["chat_id"]?.jsonPrimitive?.longOrNull ?: return null,
+                    userId = obj["user_id"]?.jsonPrimitive?.longOrNull ?: return null,
+                    isTyping = obj["is_typing"]?.jsonPrimitive?.booleanOrNull ?: false,
+                )
+                "call_chat_message" -> ServerEvent.CallChatMessage(
+                    AppJson.decodeFromJsonElement<CallChatMessageDto>(obj["message"] ?: return null),
                 )
                 "presence_changed" -> ServerEvent.PresenceChanged(
                     userId = obj["user_id"]?.jsonPrimitive?.longOrNull ?: return null,

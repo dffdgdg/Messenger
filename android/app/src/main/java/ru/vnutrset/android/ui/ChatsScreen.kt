@@ -17,8 +17,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.CallMade
+import androidx.compose.material.icons.automirrored.filled.CallMissed
+import androidx.compose.material.icons.automirrored.filled.CallReceived
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.Refresh
@@ -47,6 +51,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import ru.vnutrset.android.BuildConfig
+import ru.vnutrset.android.data.CallHistoryItemDto
 import ru.vnutrset.android.data.ChatDto
 import ru.vnutrset.android.data.UserSummaryDto
 
@@ -56,6 +62,7 @@ fun ChatsScreen(
     state: UiState,
     onOpenChat: (Long) -> Unit,
     onOpenDirectUser: (Long) -> Unit,
+    onCallChat: (Long) -> Unit,
     onRefresh: () -> Unit,
     onCheckUpdates: () -> Unit,
     onInstallUpdate: () -> Unit,
@@ -89,9 +96,20 @@ fun ChatsScreen(
             TopAppBar(
                 title = {
                     Column {
-                        Text(if (tab == 0) "Чаты" else "Контакты", fontWeight = FontWeight.Bold)
                         Text(
-                            text = if (state.wsConnected) "В сети · ${state.serverUrl}" else "Подключение…",
+                            when (tab) {
+                                0 -> "Чаты"
+                                1 -> "Контакты"
+                                else -> "Звонки"
+                            },
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = if (state.wsConnected) {
+                                "В сети · v${BuildConfig.VERSION_NAME}"
+                            } else {
+                                "Подключение… · v${BuildConfig.VERSION_NAME}"
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = if (state.wsConnected) BrandGreen else TextSecondary,
                         )
@@ -128,6 +146,12 @@ fun ChatsScreen(
                     icon = { Icon(Icons.Default.People, contentDescription = null) },
                     label = { Text("Контакты") },
                 )
+                NavigationBarItem(
+                    selected = tab == 2,
+                    onClick = { tab = 2 },
+                    icon = { Icon(Icons.Default.Call, contentDescription = null) },
+                    label = { Text("Звонки") },
+                )
             }
         },
     ) { padding ->
@@ -159,27 +183,45 @@ fun ChatsScreen(
                     }
                 }
             }
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                placeholder = { Text(if (tab == 0) "Поиск чата…" else "Поиск сотрудника…") },
-                singleLine = true,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-            )
+            if (tab != 2) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    placeholder = { Text(if (tab == 0) "Поиск чата…" else "Поиск сотрудника…") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+            }
 
-            if (tab == 0) {
-                LazyColumn(modifier = Modifier.fillMaxSize()) {
+            when (tab) {
+                0 -> LazyColumn(modifier = Modifier.fillMaxSize()) {
                     items(filteredChats, key = { it.id }) { chat ->
                         ChatRow(chat = chat, state = state, onClick = { onOpenChat(chat.id) })
                     }
                 }
-            } else {
-                LazyColumn(modifier = Modifier.fillMaxSize()) {
+                1 -> LazyColumn(modifier = Modifier.fillMaxSize()) {
                     items(filteredUsers, key = { it.id }) { user ->
                         ContactRow(user = user, onClick = { onOpenDirectUser(user.id) })
+                    }
+                }
+                else -> {
+                    if (state.callHistory.isEmpty()) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text("История звонков пуста", color = TextSecondary)
+                        }
+                    } else {
+                        LazyColumn(modifier = Modifier.fillMaxSize()) {
+                            items(state.callHistory, key = { it.callId }) { item ->
+                                CallHistoryRow(
+                                    item = item,
+                                    state = state,
+                                    onRedial = { onCallChat(item.chatId) },
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -264,6 +306,51 @@ private fun ContactRow(
                 text = "@${user.username} · " + if (user.isOnline) "В сети" else "Не в сети",
                 style = MaterialTheme.typography.bodySmall,
                 color = if (user.isOnline) BrandGreen else TextSecondary,
+            )
+        }
+    }
+}
+
+@Composable
+private fun CallHistoryRow(
+    item: CallHistoryItemDto,
+    state: UiState,
+    onRedial: () -> Unit,
+) {
+    val title = state.chats.find { it.id == item.chatId }?.title(state.users) ?: "Чат #${item.chatId}"
+    val (dirIcon, dirColor, dirText) = when (item.direction) {
+        "missed" -> Triple(Icons.AutoMirrored.Filled.CallMissed, DangerRed, "Пропущенный")
+        "incoming" -> Triple(Icons.AutoMirrored.Filled.CallReceived, BrandGreen, "Входящий")
+        else -> Triple(Icons.AutoMirrored.Filled.CallMade, BrandBlue, "Исходящий")
+    }
+    val whenStr = item.startedAt.replace("T", " ").take(16)
+    val durStr = if (item.durationSeconds > 0) {
+        " · ${item.durationSeconds / 60}:${(item.durationSeconds % 60).toString().padStart(2, '0')}"
+    } else {
+        ""
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onRedial)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(dirIcon, contentDescription = null, tint = dirColor, modifier = Modifier.size(22.dp))
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                text = "$dirText$durStr · $whenStr",
+                style = MaterialTheme.typography.bodySmall,
+                color = if (item.direction == "missed") DangerRed else TextSecondary,
+            )
+        }
+        IconButton(onClick = onRedial) {
+            Icon(
+                Icons.Default.Call,
+                contentDescription = "Перезвонить",
+                tint = if (item.isActive) BrandGreen else BrandBlue,
             )
         }
     }

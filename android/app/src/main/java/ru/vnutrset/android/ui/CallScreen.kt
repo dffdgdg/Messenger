@@ -2,6 +2,7 @@ package ru.vnutrset.android.ui
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -31,8 +32,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -47,13 +50,19 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import ru.vnutrset.android.data.PresentationKind
+
+private val POKER_CARDS = listOf("1", "2", "3", "5", "8", "13", "21", "?")
 
 @Composable
 fun CallScreen(
     state: UiState,
     onToggleMute: () -> Unit,
     onToggleSpeaker: () -> Unit,
+    onTimerToggle: () -> Unit,
+    onPokerVote: (String) -> Unit,
+    onPokerReveal: () -> Unit,
     onLeave: () -> Unit,
     onEndForAll: () -> Unit,
 ) {
@@ -80,7 +89,6 @@ fun CallScreen(
         )
         Spacer(Modifier.height(12.dp))
 
-        // Main stage: live Screen Share viewer with pinch-to-zoom, or presentation banner.
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -90,57 +98,79 @@ fun CallScreen(
             contentAlignment = Alignment.Center,
         ) {
             val frame = state.screenFrame
-            if (state.presentation?.kind is PresentationKind.Screen && frame != null) {
-                Image(
-                    bitmap = frame.bitmap.asImageBitmap(),
-                    contentDescription = "Демонстрация экрана",
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .pointerInput(Unit) {
-                            detectTransformGestures { _, pan, zoom, _ ->
-                                scale = (scale * zoom).coerceIn(1f, 4f)
-                                offset = if (scale > 1f) offset + pan else Offset.Zero
-                            }
+            when (val kind = state.presentation?.kind) {
+                PresentationKind.Screen -> {
+                    if (frame != null) {
+                        Image(
+                            bitmap = frame.bitmap.asImageBitmap(),
+                            contentDescription = "Демонстрация экрана",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .pointerInput(Unit) {
+                                    detectTransformGestures { _, pan, zoom, _ ->
+                                        scale = (scale * zoom).coerceIn(1f, 4f)
+                                        offset = if (scale > 1f) offset + pan else Offset.Zero
+                                    }
+                                }
+                                .graphicsLayer(
+                                    scaleX = scale,
+                                    scaleY = scale,
+                                    translationX = offset.x,
+                                    translationY = offset.y,
+                                ),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(10.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(Color.Black.copy(alpha = 0.65f))
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                        ) {
+                            val presenterName = state.users[frame.presenterId]?.displayName() ?: "Экран"
+                            Text(
+                                text = "$presenterName · ${frame.width}×${frame.height} · ${frame.fps} FPS",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White,
+                            )
                         }
-                        .graphicsLayer(
-                            scaleX = scale,
-                            scaleY = scale,
-                            translationX = offset.x,
-                            translationY = offset.y,
-                        ),
-                )
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(10.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(Color.Black.copy(alpha = 0.65f))
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
-                ) {
-                    val presenterName = state.users[frame.presenterId]?.displayName() ?: "Экран"
-                    Text(
-                        text = "$presenterName · ${frame.width}×${frame.height} · ${frame.fps} FPS",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White,
+                    } else {
+                        Text("Ожидание кадров демонстрации экрана…", color = TextSecondary)
+                    }
+                }
+                PresentationKind.Whiteboard -> {
+                    WhiteboardViewer(elements = state.boardElements)
+                }
+                is PresentationKind.Timer -> {
+                    TimerStage(kind = kind, onToggle = onTimerToggle)
+                }
+                is PresentationKind.Poker -> {
+                    PokerStage(
+                        kind = kind,
+                        state = state,
+                        onVote = onPokerVote,
+                        onReveal = onPokerReveal,
                     )
                 }
-            } else {
-                val hint = when (val kind = state.presentation?.kind) {
-                    PresentationKind.Screen -> "Ожидание кадров демонстрации экрана…"
-                    PresentationKind.Whiteboard -> "На ПК сейчас открыта интерактивная доска"
-                    is PresentationKind.Kanban -> "На ПК сейчас открыта канбан-доска отдела"
-                    is PresentationKind.Timer -> "Общий таймер: ${kind.remainingSecs / 60}:${(kind.remainingSecs % 60).toString().padStart(2, '0')}"
-                    is PresentationKind.Poker -> "Планирование (покер): ${kind.topic}"
-                    is PresentationKind.Other -> "Активность: ${kind.raw}"
-                    null -> "Голосовой звонок (ожидание трансляции экрана)"
+                is PresentationKind.Kanban -> {
+                    Text(
+                        text = "На ПК сейчас открыта канбан-доска отдела",
+                        color = TextSecondary,
+                        modifier = Modifier.padding(24.dp),
+                    )
                 }
-                Text(
-                    text = hint,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = TextSecondary,
-                    modifier = Modifier.padding(24.dp),
-                )
+                is PresentationKind.Other -> {
+                    Text("Активность: ${kind.raw}", color = TextSecondary)
+                }
+                null -> {
+                    Text(
+                        text = "Голосовой звонок (ожидание трансляции экрана)",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextSecondary,
+                        modifier = Modifier.padding(24.dp),
+                    )
+                }
             }
         }
 
@@ -214,6 +244,87 @@ fun CallScreen(
                 modifier = Modifier.align(Alignment.CenterHorizontally),
             ) {
                 Text("Завершить для всех", color = DangerRed)
+            }
+        }
+    }
+}
+
+@Composable
+private fun TimerStage(kind: PresentationKind.Timer, onToggle: () -> Unit) {
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(kind.running, kind.updatedAtMs) {
+        while (kind.running) {
+            nowMs = System.currentTimeMillis()
+            delay(500L)
+        }
+    }
+    val elapsed = if (kind.running && kind.updatedAtMs > 0L) {
+        ((nowMs - kind.updatedAtMs).coerceAtLeast(0L) / 1000L).toInt()
+    } else {
+        0
+    }
+    val left = (kind.remainingSecs - elapsed).coerceAtLeast(0)
+    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("Общий таймер", style = MaterialTheme.typography.titleMedium, color = TextSecondary)
+        Text(
+            text = "${left / 60}:${(left % 60).toString().padStart(2, '0')}",
+            style = MaterialTheme.typography.displayLarge,
+            fontWeight = FontWeight.Bold,
+            color = if (kind.running) BrandGreen else TextPrimary,
+        )
+        Button(onClick = onToggle) {
+            Text(if (kind.running) "Пауза" else "Старт")
+        }
+    }
+}
+
+@Composable
+private fun PokerStage(
+    kind: PresentationKind.Poker,
+    state: UiState,
+    onVote: (String) -> Unit,
+    onReveal: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text("Planning Poker", style = MaterialTheme.typography.titleMedium, color = BrandBlue)
+        if (kind.topic.isNotBlank()) {
+            Text(kind.topic, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+        }
+        Text(
+            text = "Проголосовало: ${kind.votedUserIds.size}",
+            style = MaterialTheme.typography.bodySmall,
+            color = TextSecondary,
+        )
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(POKER_CARDS) { card ->
+                val myVote = state.currentUser?.id?.let { kind.revealedVotes[it] } == card
+                Box(
+                    modifier = Modifier
+                        .size(width = 44.dp, height = 58.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (myVote) BrandBlue else SurfaceAlt)
+                        .clickable { onVote(card) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(card, fontWeight = FontWeight.Bold, color = Color.White)
+                }
+            }
+        }
+        if (!kind.revealed && kind.votedUserIds.isNotEmpty()) {
+            Button(onClick = onReveal) { Text("Показать карты") }
+        }
+        if (kind.revealed && kind.revealedVotes.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                for ((uid, card) in kind.revealedVotes) {
+                    val name = state.users[uid]?.displayName() ?: "#$uid"
+                    Text("$name — $card", style = MaterialTheme.typography.bodyMedium)
+                }
             }
         }
     }

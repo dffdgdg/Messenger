@@ -13,6 +13,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -141,16 +142,84 @@ class ApiClient(private val sessionStore: SessionStore) {
         chatId: Long,
         content: String,
         replyToId: Long? = null,
+        uploadTokens: List<String> = emptyList(),
     ): MessageDto = withContext(Dispatchers.IO) {
+        val text = content.trim().takeIf { it.isNotEmpty() }
         val payload = AppJson.encodeToString(
             SendMessageRequest(
                 clientNonce = UUID.randomUUID().toString(),
-                content = content.trim(),
+                content = text,
                 replyToMessageId = replyToId,
+                uploadTokens = uploadTokens,
             ),
         )
         val raw = authorizedText("POST", "/api/v1/chats/$chatId/messages", payload)
         AppJson.decodeFromString(raw)
+    }
+
+    suspend fun createDirectChat(peerUserId: Long): ChatDto = withContext(Dispatchers.IO) {
+        val payload = AppJson.encodeToString(
+            CreateChatRequest(
+                chatType = "direct",
+                memberIds = listOf(peerUserId),
+            ),
+        )
+        val raw = authorizedText("POST", "/api/v1/chats", payload)
+        AppJson.decodeFromString(raw)
+    }
+
+    suspend fun uploadFile(
+        chatId: Long,
+        fileName: String,
+        contentType: String,
+        bytes: ByteArray,
+    ): PendingUploadDto = withContext(Dispatchers.IO) {
+        val body = MultipartBody.Builder()
+            .setType(MultipartBody.FORM)
+            .addFormDataPart(
+                "file",
+                fileName,
+                bytes.toRequestBody(contentType.toMediaType()),
+            )
+            .build()
+        val raw = authorizedMultipart("POST", "/api/v1/chats/$chatId/uploads", body)
+        AppJson.decodeFromString(raw)
+    }
+
+    suspend fun uploadVoice(
+        chatId: Long,
+        oggBytes: ByteArray,
+        durationMs: Int,
+        waveform: List<Int>,
+        replyToId: Long? = null,
+    ): MessageDto = withContext(Dispatchers.IO) {
+        val wfJson = "[${waveform.joinToString(",")}]"
+        val builder = MultipartBody.Builder()
+            .setType(MultipartBody.FORM)
+            .addFormDataPart("duration_ms", durationMs.toString())
+            .addFormDataPart("waveform", wfJson)
+            .addFormDataPart(
+                "file",
+                "voice.ogg",
+                oggBytes.toRequestBody("audio/ogg".toMediaType()),
+            )
+        if (replyToId != null) {
+            builder.addFormDataPart("reply_to_message_id", replyToId.toString())
+        }
+        val raw = authorizedMultipart("POST", "/api/v1/chats/$chatId/voice", builder.build())
+        AppJson.decodeFromString(raw)
+    }
+
+    suspend fun sendActivityAction(callId: String, actionJson: String): CallPresentationDto? =
+        withContext(Dispatchers.IO) {
+            val raw = authorizedText("POST", "/api/v1/calls/$callId/presentation/action", actionJson).trim()
+            if (raw.isEmpty() || raw == "null") null else parsePresentation(AppJson.parseToJsonElement(raw).jsonObject)
+        }
+
+    suspend fun listCallBoard(callId: String): List<BoardElementDto> = withContext(Dispatchers.IO) {
+        val raw = authorizedText("GET", "/api/v1/calls/$callId/board", null)
+        val arr = AppJson.parseToJsonElement(raw) as? JsonArray ?: return@withContext emptyList()
+        arr.mapNotNull { el -> (el as? JsonObject)?.let(::parseBoardElement) }
     }
 
     suspend fun markRead(chatId: Long, lastMessageId: Long) = withContext(Dispatchers.IO) {
@@ -266,6 +335,32 @@ class ApiClient(private val sessionStore: SessionStore) {
         }
     }
 
+    private fun authorizedMultipart(method: String, path: String, body: MultipartBody): String {
+        val token = accessToken ?: throw IOException("Требуется авторизация")
+        val req = Request.Builder()
+            .url("$baseUrl$path")
+            .header("Authorization", "Bearer $token")
+            .method(method, body)
+            .build()
+        mediaClient.newCall(req).execute().use { resp ->
+            if (resp.code == 401) {
+                resp.close()
+                val refreshed = refreshTokenSync(token)
+                val retry = Request.Builder()
+                    .url("$baseUrl$path")
+                    .header("Authorization", "Bearer $refreshed")
+                    .method(method, body)
+                    .build()
+                mediaClient.newCall(retry).execute().use { r2 ->
+                    if (!r2.isSuccessful) throw apiError(r2, "Ошибка загрузки (${r2.code})")
+                    return r2.body?.string().orEmpty()
+                }
+            }
+            if (!resp.isSuccessful) throw apiError(resp, "Ошибка загрузки (${resp.code})")
+            return resp.body?.string().orEmpty()
+        }
+    }
+
     private fun executeOnce(method: String, path: String, jsonBody: String?, token: String): Response {
         val body = when {
             method == "GET" || method == "DELETE" -> null
@@ -313,13 +408,30 @@ class ApiClient(private val sessionStore: SessionStore) {
                 "whiteboard" -> PresentationKind.Whiteboard
                 "kanban" -> PresentationKind.Kanban(kindObj["department_id"]?.jsonPrimitive?.longOrNull ?: 0L)
                 "timer" -> PresentationKind.Timer(
+                    durationSecs = kindObj["duration_secs"]?.jsonPrimitive?.intOrNull ?: 0,
                     remainingSecs = kindObj["remaining_secs"]?.jsonPrimitive?.intOrNull ?: 0,
                     running = kindObj["running"]?.jsonPrimitive?.booleanOrNull ?: false,
+                    updatedAtMs = kindObj["updated_at_ms"]?.jsonPrimitive?.longOrNull ?: 0L,
                 )
-                "poker" -> PresentationKind.Poker(
-                    topic = kindObj["topic"]?.jsonPrimitive?.content ?: "",
-                    revealed = kindObj["revealed"]?.jsonPrimitive?.booleanOrNull ?: false,
-                )
+                "poker" -> {
+                    val voted = (kindObj["voted_user_ids"] as? JsonArray)
+                        ?.mapNotNull { it.jsonPrimitive.longOrNull }
+                        .orEmpty()
+                    val revealedMap = (kindObj["revealed_votes"] as? JsonObject)
+                        ?.entries
+                        ?.mapNotNull { (k, v) ->
+                            val uid = k.toLongOrNull() ?: return@mapNotNull null
+                            uid to v.jsonPrimitive.content
+                        }
+                        ?.toMap()
+                        .orEmpty()
+                    PresentationKind.Poker(
+                        topic = kindObj["topic"]?.jsonPrimitive?.content ?: "",
+                        revealed = kindObj["revealed"]?.jsonPrimitive?.booleanOrNull ?: false,
+                        votedUserIds = voted,
+                        revealedVotes = revealedMap,
+                    )
+                }
                 else -> PresentationKind.Other(kindStr)
             }
             return CallPresentationDto(
@@ -328,6 +440,57 @@ class ApiClient(private val sessionStore: SessionStore) {
                 startedAt = obj["started_at"]?.jsonPrimitive?.content ?: "",
                 expiresAt = obj["expires_at"]?.jsonPrimitive?.content,
             )
+        }
+
+        fun parseBoardElement(obj: JsonObject): BoardElementDto? {
+            val id = obj["id"]?.jsonPrimitive?.content ?: return null
+            val kindObj = obj["kind"]?.jsonObject ?: return null
+            val shape = kindObj["shape"]?.jsonPrimitive?.content ?: "unknown"
+            val pts = (kindObj["points"] as? JsonArray)?.mapNotNull { item ->
+                val p = item as? JsonObject ?: return@mapNotNull null
+                BoardPointDto(
+                    x = p["x"]?.jsonPrimitive?.content?.toFloatOrNull() ?: 0f,
+                    y = p["y"]?.jsonPrimitive?.content?.toFloatOrNull() ?: 0f,
+                )
+            }.orEmpty()
+            val startObj = kindObj["start"] as? JsonObject
+            val endObj = kindObj["end"] as? JsonObject
+            return BoardElementDto(
+                id = id,
+                color = obj["color"]?.jsonPrimitive?.content ?: "#2563EB",
+                strokeWidth = obj["stroke_width"]?.jsonPrimitive?.content?.toFloatOrNull() ?: 2f,
+                fillColor = obj["fill_color"]?.jsonPrimitive?.content,
+                opacity = obj["opacity"]?.jsonPrimitive?.content?.toFloatOrNull() ?: 1f,
+                zIndex = obj["z_index"]?.jsonPrimitive?.intOrNull ?: 0,
+                shape = shape,
+                points = pts,
+                start = startObj?.let {
+                    BoardPointDto(
+                        it["x"]?.jsonPrimitive?.content?.toFloatOrNull() ?: 0f,
+                        it["y"]?.jsonPrimitive?.content?.toFloatOrNull() ?: 0f,
+                    )
+                },
+                end = endObj?.let {
+                    BoardPointDto(
+                        it["x"]?.jsonPrimitive?.content?.toFloatOrNull() ?: 0f,
+                        it["y"]?.jsonPrimitive?.content?.toFloatOrNull() ?: 0f,
+                    )
+                },
+                x = kindObj["x"]?.jsonPrimitive?.content?.toFloatOrNull() ?: 0f,
+                y = kindObj["y"]?.jsonPrimitive?.content?.toFloatOrNull() ?: 0f,
+                width = kindObj["width"]?.jsonPrimitive?.content?.toFloatOrNull() ?: 0f,
+                height = kindObj["height"]?.jsonPrimitive?.content?.toFloatOrNull() ?: 0f,
+                filled = kindObj["filled"]?.jsonPrimitive?.booleanOrNull ?: false,
+                text = kindObj["text"]?.jsonPrimitive?.content ?: "",
+                fontSize = kindObj["font_size"]?.jsonPrimitive?.content?.toFloatOrNull() ?: 16f,
+            )
+        }
+
+        fun parseBoardOp(obj: JsonObject): BoardOpEvent? = when (obj["op"]?.jsonPrimitive?.content) {
+            "upsert" -> (obj["element"] as? JsonObject)?.let(::parseBoardElement)?.let(BoardOpEvent::Upsert)
+            "delete" -> obj["element_id"]?.jsonPrimitive?.content?.let(BoardOpEvent::Delete)
+            "clear" -> BoardOpEvent.Clear
+            else -> null
         }
 
         fun parseServerEvent(raw: String): ServerEvent? = runCatching {
@@ -387,6 +550,12 @@ class ApiClient(private val sessionStore: SessionStore) {
                     val presEl: JsonElement? = obj["presentation"]
                     val pres = if (presEl is JsonObject) parsePresentation(presEl) else null
                     ServerEvent.CallPresentationUpdated(callId, pres)
+                }
+                "call_board_updated" -> {
+                    val callId = obj["call_id"]?.jsonPrimitive?.content ?: return null
+                    val opObj = obj["op"] as? JsonObject ?: return null
+                    val op = parseBoardOp(opObj) ?: return null
+                    ServerEvent.CallBoardUpdated(callId, op)
                 }
                 else -> null
             }

@@ -199,6 +199,57 @@ data class CallJoinCredentialsDto(
 )
 
 @Serializable
+data class PendingUploadDto(
+    @SerialName("upload_token") val uploadToken: String,
+    @SerialName("file_name") val fileName: String,
+    @SerialName("content_type") val contentType: String,
+    @SerialName("size_bytes") val sizeBytes: Long,
+    val width: Int? = null,
+    val height: Int? = null,
+)
+
+@Serializable
+data class CreateChatRequest(
+    @SerialName("chat_type") val chatType: String = "direct",
+    val name: String? = null,
+    @SerialName("member_ids") val memberIds: List<Long>,
+    @SerialName("show_history_for_new_members") val showHistoryForNewMembers: Boolean = true,
+)
+
+@Serializable
+data class BoardPointDto(
+    val x: Float = 0f,
+    val y: Float = 0f,
+)
+
+@Serializable
+data class BoardElementDto(
+    val id: String,
+    val color: String = "#2563EB",
+    @SerialName("stroke_width") val strokeWidth: Float = 2f,
+    @SerialName("fill_color") val fillColor: String? = null,
+    val opacity: Float = 1f,
+    @SerialName("z_index") val zIndex: Int = 0,
+    val shape: String = "unknown",
+    val points: List<BoardPointDto> = emptyList(),
+    val start: BoardPointDto? = null,
+    val end: BoardPointDto? = null,
+    val x: Float = 0f,
+    val y: Float = 0f,
+    val width: Float = 0f,
+    val height: Float = 0f,
+    val filled: Boolean = false,
+    val text: String = "",
+    @SerialName("font_size") val fontSize: Float = 16f,
+)
+
+sealed interface BoardOpEvent {
+    data class Upsert(val element: BoardElementDto) : BoardOpEvent
+    data class Delete(val elementId: String) : BoardOpEvent
+    data object Clear : BoardOpEvent
+}
+
+@Serializable
 data class CallPresentationDto(
     @SerialName("presenter_id") val presenterId: Long,
     val kind: PresentationKind,
@@ -210,8 +261,18 @@ sealed interface PresentationKind {
     data object Screen : PresentationKind
     data object Whiteboard : PresentationKind
     data class Kanban(val departmentId: Long) : PresentationKind
-    data class Timer(val remainingSecs: Int, val running: Boolean) : PresentationKind
-    data class Poker(val topic: String, val revealed: Boolean) : PresentationKind
+    data class Timer(
+        val durationSecs: Int,
+        val remainingSecs: Int,
+        val running: Boolean,
+        val updatedAtMs: Long,
+    ) : PresentationKind
+    data class Poker(
+        val topic: String,
+        val revealed: Boolean,
+        val votedUserIds: List<Long>,
+        val revealedVotes: Map<Long, String>,
+    ) : PresentationKind
     data class Other(val raw: String) : PresentationKind
 }
 
@@ -241,6 +302,10 @@ sealed interface ServerEvent {
     data class CallPresentationUpdated(
         val callId: String,
         val presentation: CallPresentationDto?,
+    ) : ServerEvent
+    data class CallBoardUpdated(
+        val callId: String,
+        val op: BoardOpEvent,
     ) : ServerEvent
     data object Disconnected : ServerEvent
     data object Connected : ServerEvent

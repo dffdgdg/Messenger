@@ -1,21 +1,36 @@
 package ru.vnutrset.android.ui
 
 import android.app.Application
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.Ringtone
+import android.media.RingtoneManager
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import ru.vnutrset.android.data.ApiClient
 import ru.vnutrset.android.data.AppUpdateManifest
 import ru.vnutrset.android.data.AppUpdater
+import ru.vnutrset.android.data.BoardElementDto
+import ru.vnutrset.android.data.BoardOpEvent
 import ru.vnutrset.android.data.CallPresentationDto
 import ru.vnutrset.android.data.CallStateDto
 import ru.vnutrset.android.data.ChatDto
 import ru.vnutrset.android.data.MessageDto
+import ru.vnutrset.android.data.MessageFileDto
+import ru.vnutrset.android.data.PendingUploadDto
 import ru.vnutrset.android.data.PresentationKind
 import ru.vnutrset.android.data.RealtimeWsClient
 import ru.vnutrset.android.data.ServerEvent
@@ -25,6 +40,10 @@ import ru.vnutrset.android.media.CallAudioEngine
 import ru.vnutrset.android.media.MessengerService
 import ru.vnutrset.android.media.ScreenFrame
 import ru.vnutrset.android.media.ScreenShareReceiver
+import ru.vnutrset.android.media.VoicePlayState
+import ru.vnutrset.android.media.VoicePlayer
+import ru.vnutrset.android.media.VoiceRecorder
+import java.io.File
 
 data class UiState(
     val initialized: Boolean = false,
@@ -39,10 +58,16 @@ data class UiState(
     val messagesByChat: Map<Long, List<MessageDto>> = emptyMap(),
     val hasOlderByChat: Map<Long, Boolean> = emptyMap(),
     val imageCache: Map<String, Bitmap> = emptyMap(),
+    val pendingUploadsByChat: Map<Long, List<PendingUploadDto>> = emptyMap(),
+    val uploadingFile: Boolean = false,
+    val recordingVoice: Boolean = false,
+    val recordingElapsedMs: Int = 0,
+    val voicePlay: VoicePlayState = VoicePlayState(),
     val activeCallChat: CallStateDto? = null,
     val incomingCall: CallStateDto? = null,
     val activeCall: CallStateDto? = null,
     val presentation: CallPresentationDto? = null,
+    val boardElements: List<BoardElementDto> = emptyList(),
     val screenFrame: ScreenFrame? = null,
     val callMuted: Boolean = false,
     val callSpeaker: Boolean = true,
@@ -66,6 +91,11 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
     private val screenReceiver = ScreenShareReceiver(api, viewModelScope)
+    private val voicePlayer = VoicePlayer(app, api, viewModelScope)
+    private val voiceRecorder = VoiceRecorder(app)
+    private var recordingTicker: Job? = null
+    private var ringtone: Ringtone? = null
+    private var pendingDeepLinkChatId: Long? = null
 
     private val _state = MutableStateFlow(
         UiState(
@@ -84,8 +114,37 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
                 _state.update { it.copy(screenFrame = frame) }
             }
         }
+        viewModelScope.launch {
+            voicePlayer.state.collect { vp ->
+                _state.update { it.copy(voicePlay = vp) }
+            }
+        }
         tryRestoreSession()
         checkForUpdates(silent = true)
+    }
+
+    fun handleDeepLinkChat(chatId: Long) {
+        if (chatId <= 0L) return
+        if (_state.value.currentUser != null) {
+            openChat(chatId)
+        } else {
+            pendingDeepLinkChatId = chatId
+        }
+    }
+
+    private fun startRingtone() {
+        stopRingtone()
+        runCatching {
+            val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+            ringtone = RingtoneManager.getRingtone(getApplication(), uri)?.apply {
+                play()
+            }
+        }
+    }
+
+    private fun stopRingtone() {
+        runCatching { ringtone?.stop() }
+        ringtone = null
     }
 
     fun checkForUpdates(silent: Boolean = false) {
@@ -156,6 +215,10 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
         MessengerService.update(getApplication(), "В сети (${user.displayName()})", inCall = false)
         wsClient.start()
         refreshWorkspace()
+        pendingDeepLinkChatId?.let { cid ->
+            pendingDeepLinkChatId = null
+            openChat(cid)
+        }
     }
 
     fun refreshWorkspace() {
@@ -220,11 +283,176 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun sendMessage(chatId: Long, text: String, replyToId: Long? = null) {
+        val pending = _state.value.pendingUploadsByChat[chatId].orEmpty()
         val trimmed = text.trim()
-        if (trimmed.isEmpty()) return
+        if (trimmed.isEmpty() && pending.isEmpty()) return
+        val tokens = pending.map { it.uploadToken }
         viewModelScope.launch {
-            runCatching { api.sendMessage(chatId, trimmed, replyToId) }
+            runCatching { api.sendMessage(chatId, trimmed, replyToId, tokens) }
+                .onSuccess { msg ->
+                    if (pending.isNotEmpty()) {
+                        _state.update { st ->
+                            st.copy(pendingUploadsByChat = st.pendingUploadsByChat - chatId)
+                        }
+                    }
+                    upsertMessage(msg)
+                }
+                .onFailure { err -> _state.update { it.copy(error = err.message) } }
+        }
+    }
+
+    fun openOrCreateDirectChat(peerUserId: Long) {
+        val existing = _state.value.chats.find { it.chatType == "direct" && it.peerUserId == peerUserId }
+        if (existing != null) {
+            openChat(existing.id)
+            return
+        }
+        viewModelScope.launch {
+            runCatching { api.createDirectChat(peerUserId) }
+                .onSuccess { chat ->
+                    _state.update { st ->
+                        val next = if (st.chats.any { it.id == chat.id }) st.chats else listOf(chat) + st.chats
+                        st.copy(chats = next)
+                    }
+                    openChat(chat.id)
+                }
+                .onFailure { err -> _state.update { it.copy(error = err.message ?: "Не удалось открыть чат") } }
+        }
+    }
+
+    fun attachDocument(chatId: Long, uri: Uri) {
+        viewModelScope.launch {
+            _state.update { it.copy(uploadingFile = true, error = null) }
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    val cr = getApplication<Application>().contentResolver
+                    var displayName = "file.bin"
+                    cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                        if (c.moveToFirst()) {
+                            c.getString(0)?.takeIf { it.isNotBlank() }?.let { displayName = it }
+                        }
+                    }
+                    val mime = cr.getType(uri) ?: "application/octet-stream"
+                    val bytes = cr.openInputStream(uri)?.use { it.readBytes() }
+                        ?: error("Не удалось прочитать файл")
+                    api.uploadFile(chatId, displayName, mime, bytes)
+                }
+            }
+            res.onSuccess { uploaded ->
+                _state.update { st ->
+                    val list = st.pendingUploadsByChat[chatId].orEmpty() + uploaded
+                    st.copy(
+                        uploadingFile = false,
+                        pendingUploadsByChat = st.pendingUploadsByChat + (chatId to list),
+                    )
+                }
+            }.onFailure { err ->
+                _state.update { it.copy(uploadingFile = false, error = err.message ?: "Ошибка загрузки файла") }
+            }
+        }
+    }
+
+    fun removePendingUpload(chatId: Long, token: String) {
+        _state.update { st ->
+            val next = st.pendingUploadsByChat[chatId].orEmpty().filterNot { it.uploadToken == token }
+            st.copy(pendingUploadsByChat = st.pendingUploadsByChat + (chatId to next))
+        }
+    }
+
+    fun downloadAndOpenFile(file: MessageFileDto) {
+        viewModelScope.launch {
+            runCatching {
+                val bytes = api.downloadAuthorized(file.downloadUrl)
+                val ctx = getApplication<Application>()
+                val dir = File(ctx.cacheDir, "downloads").apply { mkdirs() }
+                val safeName = file.fileName.replace(Regex("""[\\/:*?"<>|]"""), "_")
+                val dest = File(dir, "${file.id}_$safeName")
+                dest.writeBytes(bytes)
+                val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", dest)
+                val intent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, file.contentType.ifBlank { "*/*" })
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                ctx.startActivity(intent)
+            }.onFailure { err ->
+                _state.update { it.copy(error = err.message ?: "Не удалось открыть файл") }
+            }
+        }
+    }
+
+    fun toggleVoicePlayback(messageId: Long, downloadUrl: String, durationMs: Int) {
+        voicePlayer.toggle(messageId, downloadUrl, durationMs)
+    }
+
+    fun cycleVoiceSpeed() {
+        voicePlayer.cycleSpeed()
+    }
+
+    fun startVoiceRecording() {
+        voicePlayer.stop()
+        voiceRecorder.start()
+            .onSuccess {
+                _state.update { it.copy(recordingVoice = true, recordingElapsedMs = 0, error = null) }
+                recordingTicker?.cancel()
+                recordingTicker = viewModelScope.launch {
+                    while (isActive) {
+                        voiceRecorder.sampleAmplitude()
+                        _state.update { it.copy(recordingElapsedMs = voiceRecorder.elapsedMs()) }
+                        delay(150L)
+                    }
+                }
+            }
+            .onFailure { err ->
+                _state.update { it.copy(error = err.message ?: "Не удалось начать запись") }
+            }
+    }
+
+    fun cancelVoiceRecording() {
+        recordingTicker?.cancel()
+        recordingTicker = null
+        voiceRecorder.cancel()
+        _state.update { it.copy(recordingVoice = false, recordingElapsedMs = 0) }
+    }
+
+    fun stopAndSendVoice(chatId: Long, replyToId: Long? = null) {
+        recordingTicker?.cancel()
+        recordingTicker = null
+        _state.update { it.copy(recordingVoice = false, recordingElapsedMs = 0) }
+        val recorded = voiceRecorder.stopAndRead().getOrElse { err ->
+            _state.update { it.copy(error = err.message ?: "Ошибка записи голосового") }
+            return
+        }
+        viewModelScope.launch {
+            runCatching { api.uploadVoice(chatId, recorded.bytes, recorded.durationMs, recorded.waveform, replyToId) }
                 .onSuccess { msg -> upsertMessage(msg) }
+                .onFailure { err -> _state.update { it.copy(error = err.message ?: "Не удалось отправить голосовое") } }
+        }
+    }
+
+    fun sendTimerToggle() {
+        val callId = _state.value.activeCall?.callId ?: return
+        viewModelScope.launch {
+            runCatching { api.sendActivityAction(callId, """{"action":"timer_toggle"}""") }
+                .onSuccess { pres -> if (pres != null) _state.update { it.copy(presentation = pres) } }
+                .onFailure { err -> _state.update { it.copy(error = err.message) } }
+        }
+    }
+
+    fun sendPokerVote(card: String) {
+        val callId = _state.value.activeCall?.callId ?: return
+        viewModelScope.launch {
+            runCatching { api.sendActivityAction(callId, """{"action":"poker_vote","card":"$card"}""") }
+                .onSuccess { pres -> if (pres != null) _state.update { it.copy(presentation = pres) } }
+                .onFailure { err -> _state.update { it.copy(error = err.message) } }
+        }
+    }
+
+    fun sendPokerReveal() {
+        val callId = _state.value.activeCall?.callId ?: return
+        viewModelScope.launch {
+            runCatching { api.sendActivityAction(callId, """{"action":"poker_reveal"}""") }
+                .onSuccess { pres -> if (pres != null) _state.update { it.copy(presentation = pres) } }
                 .onFailure { err -> _state.update { it.copy(error = err.message) } }
         }
     }
@@ -282,6 +510,7 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
 
     fun acceptIncomingCall() {
         val inc = _state.value.incomingCall ?: return
+        stopRingtone()
         MessengerService.cancelIncomingCall(getApplication())
         viewModelScope.launch {
             runCatching {
@@ -295,17 +524,25 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun declineIncomingCall() {
+        stopRingtone()
         MessengerService.cancelIncomingCall(getApplication())
         _state.update { it.copy(incomingCall = null) }
     }
 
     private suspend fun enterCall(call: CallStateDto) {
+        stopRingtone()
         val pres = runCatching { api.getPresentation(call.callId) }.getOrNull()
+        val board = if (pres?.kind is PresentationKind.Whiteboard) {
+            runCatching { api.listCallBoard(call.callId) }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
         _state.update {
             it.copy(
                 incomingCall = null,
                 activeCall = call,
                 presentation = pres,
+                boardElements = board,
                 callMuted = false,
                 callSpeaker = true,
             )
@@ -341,6 +578,7 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
             it.copy(
                 activeCall = null,
                 presentation = null,
+                boardElements = emptyList(),
                 screenFrame = null,
                 speakingUsers = emptySet(),
             )
@@ -356,6 +594,9 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun logout() {
+        stopRingtone()
+        cancelVoiceRecording()
+        voicePlayer.stop()
         audioEngine.stop()
         screenReceiver.stop()
         wsClient.stop()
@@ -425,6 +666,7 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
                 if (st.activeCall == null && ev.state.initiatorId != st.currentUser?.id) {
                     val chatTitle = st.chats.find { it.id == ev.state.chatId }?.title(st.users) ?: "Звонок"
                     MessengerService.notifyIncomingCall(getApplication(), chatTitle)
+                    startRingtone()
                     _state.update { it.copy(incomingCall = ev.state) }
                 }
             }
@@ -442,6 +684,7 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
                     MessengerService.update(getApplication(), "В сети", inCall = false)
                 }
                 if (st.incomingCall?.callId == ev.ended.callId) {
+                    stopRingtone()
                     MessengerService.cancelIncomingCall(getApplication())
                 }
                 _state.update { cur ->
@@ -450,6 +693,7 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
                         incomingCall = if (cur.incomingCall?.callId == ev.ended.callId) null else cur.incomingCall,
                         activeCallChat = if (cur.activeCallChat?.callId == ev.ended.callId) null else cur.activeCallChat,
                         presentation = if (cur.activeCall?.callId == ev.ended.callId) null else cur.presentation,
+                        boardElements = if (cur.activeCall?.callId == ev.ended.callId) emptyList() else cur.boardElements,
                         screenFrame = if (cur.activeCall?.callId == ev.ended.callId) null else cur.screenFrame,
                     )
                 }
@@ -473,6 +717,33 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
                 } else {
                     screenReceiver.stop()
                 }
+                if (ev.presentation?.kind is PresentationKind.Whiteboard) {
+                    viewModelScope.launch {
+                        val els = runCatching { api.listCallBoard(active.callId) }.getOrDefault(emptyList())
+                        _state.update { it.copy(boardElements = els) }
+                    }
+                } else {
+                    _state.update { it.copy(boardElements = emptyList()) }
+                }
+            }
+            is ServerEvent.CallBoardUpdated -> {
+                val active = _state.value.activeCall ?: return
+                if (active.callId != ev.callId) return
+                _state.update { st ->
+                    val next = when (val op = ev.op) {
+                        BoardOpEvent.Clear -> emptyList()
+                        is BoardOpEvent.Delete -> st.boardElements.filterNot { it.id == op.elementId }
+                        is BoardOpEvent.Upsert -> {
+                            val exists = st.boardElements.any { it.id == op.element.id }
+                            if (exists) {
+                                st.boardElements.map { if (it.id == op.element.id) op.element else it }
+                            } else {
+                                st.boardElements + op.element
+                            }
+                        }
+                    }
+                    st.copy(boardElements = next)
+                }
             }
         }
     }
@@ -495,6 +766,9 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        stopRingtone()
+        cancelVoiceRecording()
+        voicePlayer.stop()
         audioEngine.stop()
         screenReceiver.stop()
         wsClient.stop()

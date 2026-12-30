@@ -1,9 +1,11 @@
 package ru.vnutrset.android
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -39,11 +41,20 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         requestRuntimePermissions()
+        consumeChatIntent(intent)
 
         setContent {
             VnutrSetTheme {
                 val state by vm.state.collectAsState()
                 val snackbar = remember { SnackbarHostState() }
+
+                LaunchedEffect(state.activeCall != null) {
+                    if (state.activeCall != null) {
+                        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    } else {
+                        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    }
+                }
 
                 LaunchedEffect(state.error) {
                     val err = state.error ?: return@LaunchedEffect
@@ -67,6 +78,9 @@ class MainActivity : ComponentActivity() {
                                     state = state,
                                     onToggleMute = vm::toggleMute,
                                     onToggleSpeaker = vm::toggleSpeaker,
+                                    onTimerToggle = vm::sendTimerToggle,
+                                    onPokerVote = vm::sendPokerVote,
+                                    onPokerReveal = vm::sendPokerReveal,
                                     onLeave = { vm.leaveCall(endForAll = false) },
                                     onEndForAll = { vm.leaveCall(endForAll = true) },
                                 )
@@ -81,6 +95,14 @@ class MainActivity : ComponentActivity() {
                                     onSend = { text, replyId -> vm.sendMessage(cid, text, replyId) },
                                     onToggleReaction = { mid, emoji -> vm.toggleReaction(cid, mid, emoji) },
                                     onRequestImage = vm::ensureImageLoaded,
+                                    onAttachDocument = { uri -> vm.attachDocument(cid, uri) },
+                                    onRemovePendingUpload = { token -> vm.removePendingUpload(cid, token) },
+                                    onOpenFile = vm::downloadAndOpenFile,
+                                    onToggleVoicePlay = vm::toggleVoicePlayback,
+                                    onCycleVoiceSpeed = vm::cycleVoiceSpeed,
+                                    onStartVoiceRecord = vm::startVoiceRecording,
+                                    onStopAndSendVoice = { replyId -> vm.stopAndSendVoice(cid, replyId) },
+                                    onCancelVoiceRecord = vm::cancelVoiceRecording,
                                     onStartOrJoinCall = { vm.startOrJoinChatCall(cid) },
                                 )
                             }
@@ -88,6 +110,7 @@ class MainActivity : ComponentActivity() {
                                 ChatsScreen(
                                     state = state,
                                     onOpenChat = vm::openChat,
+                                    onOpenDirectUser = vm::openOrCreateDirectChat,
                                     onRefresh = vm::refreshWorkspace,
                                     onCheckUpdates = { vm.checkForUpdates(silent = false) },
                                     onInstallUpdate = vm::installAvailableUpdate,
@@ -112,6 +135,17 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        consumeChatIntent(intent)
+    }
+
+    private fun consumeChatIntent(intent: Intent?) {
+        val cid = intent?.getLongExtra("chat_id", -1L) ?: -1L
+        if (cid > 0L) vm.handleDeepLinkChat(cid)
     }
 
     private fun requestRuntimePermissions() {

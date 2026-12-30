@@ -52,6 +52,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsOff
@@ -137,6 +138,9 @@ fun ChatFeedScreen(
     onDraftChange: (String) -> Unit,
     onToggleNotifications: () -> Unit,
     onLoadFiles: () -> Unit,
+    onOpenThread: (Long) -> Unit,
+    onCloseThread: () -> Unit,
+    onSendThreadReply: (Long, String) -> Unit,
     onEditMessage: (Long, String) -> Unit,
     onDeleteMessage: (Long) -> Unit,
     onTyping: () -> Unit,
@@ -173,6 +177,10 @@ fun ChatFeedScreen(
     val peer = chat?.peerUserId?.let { state.users[it] }
     val headerAvatarUrl = chat?.avatarUrl ?: peer?.avatarUrl
     val members = state.membersByChat[chatId].orEmpty()
+    val maxOtherReadId = remember(members, state.currentUser?.id) {
+        val myId = state.currentUser?.id
+        members.filter { it.userId != myId }.maxOfOrNull { it.lastReadMessageId ?: 0L } ?: 0L
+    }
     val typingUsers = state.typingByChat[chatId].orEmpty()
     val typingSubtitle = when {
         typingUsers.isEmpty() -> null
@@ -566,9 +574,11 @@ fun ChatFeedScreen(
                     MessageBubble(
                         msg = msg,
                         isMine = isMine,
+                        isRead = isMine && msg.id <= maxOtherReadId,
                         isGroup = isGroup,
                         state = state,
                         onReply = { replyTo = msg },
+                        onOpenThread = { onOpenThread(msg.id) },
                         onOpenMenu = { if (!msg.isDeleted) menuMsg = msg },
                         onToggleReaction = { emoji -> onToggleReaction(msg.id, emoji) },
                         onRequestImage = onRequestImage,
@@ -615,6 +625,14 @@ fun ChatFeedScreen(
                     modifier = Modifier.clickable {
                         editingMsg = null
                         replyTo = msg
+                        menuMsg = null
+                    },
+                )
+                ListItem(
+                    headlineContent = { Text("Обсудить в треде") },
+                    leadingContent = { Icon(Icons.Default.Forum, contentDescription = null) },
+                    modifier = Modifier.clickable {
+                        onOpenThread(msg.id)
                         menuMsg = null
                     },
                 )
@@ -1204,6 +1222,88 @@ fun ChatFeedScreen(
         }
     }
 
+    state.activeThread?.takeIf { it.root.chatId == chatId }?.let { thread ->
+        var threadDraft by remember(thread.root.id) { mutableStateOf("") }
+        ModalBottomSheet(onDismissRequest = onCloseThread) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 20.dp),
+            ) {
+                Text(
+                    text = "Тред (${thread.replies.size})",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                )
+                Spacer(Modifier.height(6.dp))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(SurfaceAlt)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                ) {
+                    val rootSender = thread.root.senderId?.let { state.users[it]?.displayName() } ?: "Система"
+                    Text(rootSender, style = MaterialTheme.typography.labelSmall, color = BrandGreen, fontWeight = FontWeight.SemiBold)
+                    Text(thread.root.content ?: "Вложение", style = MaterialTheme.typography.bodySmall)
+                }
+                Spacer(Modifier.height(8.dp))
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 280.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (thread.replies.isEmpty()) {
+                        item("empty_thread") {
+                            Text("Ответов пока нет", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    items(thread.replies, key = { it.id }) { rep ->
+                        val name = rep.senderId?.let { state.users[it]?.displayName() } ?: "Система"
+                        val time = rep.createdAt.substringAfter("T").take(5)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(SurfaceDark)
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                        ) {
+                            Row(modifier = Modifier.fillMaxWidth()) {
+                                Text(name, style = MaterialTheme.typography.labelSmall, color = BrandBlue, modifier = Modifier.weight(1f))
+                                Text(time, style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                            }
+                            Text(rep.content ?: "Вложение", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    OutlinedTextField(
+                        value = threadDraft,
+                        onValueChange = { threadDraft = it },
+                        placeholder = { Text("Ответить в тред…") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(
+                        onClick = {
+                            onSendThreadReply(thread.root.id, threadDraft)
+                            threadDraft = ""
+                        },
+                        enabled = threadDraft.isNotBlank(),
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Отправить", tint = BrandBlue)
+                    }
+                }
+            }
+        }
+    }
+
     lightboxBmp?.let { bmp ->
         ZoomImageDialog(bitmap = bmp, onDismiss = { lightboxBmp = null })
     }
@@ -1239,9 +1339,11 @@ private fun buildWaveformBars(messageId: Long, raw: List<Int>, count: Int): List
 private fun MessageBubble(
     msg: MessageDto,
     isMine: Boolean,
+    isRead: Boolean,
     isGroup: Boolean,
     state: UiState,
     onReply: () -> Unit,
+    onOpenThread: () -> Unit,
     onOpenMenu: () -> Unit,
     onToggleReaction: (String) -> Unit,
     onRequestImage: (String) -> Unit,
@@ -1542,9 +1644,24 @@ private fun MessageBubble(
                     )
                 }
                 val time = msg.createdAt.substringAfter("T").take(5)
-                if (time.isNotEmpty()) {
+                if (msg.replyCount > 0) {
                     Text(
-                        text = time + if (msg.editedAt != null) " · ред." else "",
+                        text = "💬 ${msg.replyCount} отв.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isMine) fg else BrandBlue,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .padding(top = 4.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(chipBg)
+                            .clickable(onClick = onOpenThread)
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+                if (time.isNotEmpty()) {
+                    val checks = if (isMine && !msg.isDeleted) (if (isRead) " ✓✓" else " ✓") else ""
+                    Text(
+                        text = time + (if (msg.editedAt != null) " · ред." else "") + checks,
                         style = MaterialTheme.typography.labelSmall,
                         color = fgMuted,
                         modifier = Modifier.align(Alignment.End),

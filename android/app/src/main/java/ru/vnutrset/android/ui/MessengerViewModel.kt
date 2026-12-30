@@ -40,6 +40,7 @@ import ru.vnutrset.android.data.PresentationKind
 import ru.vnutrset.android.data.RealtimeWsClient
 import ru.vnutrset.android.data.ServerEvent
 import ru.vnutrset.android.data.SessionStore
+import ru.vnutrset.android.data.ThreadDto
 import ru.vnutrset.android.data.UpdateChatPermissionsRequest
 import ru.vnutrset.android.data.UserSummaryDto
 import ru.vnutrset.android.media.CallAudioEngine
@@ -77,6 +78,8 @@ data class UiState(
     val membersByChat: Map<Long, List<ChatMemberDto>> = emptyMap(),
     val filesByChat: Map<Long, List<MessageFileDto>> = emptyMap(),
     val draftsByChat: Map<Long, String> = emptyMap(),
+    val activeThread: ThreadDto? = null,
+    val cacheSizeBytes: Long = 0L,
     val callHistory: List<CallHistoryItemDto> = emptyList(),
     val callChatMessages: List<CallChatMessageDto> = emptyList(),
     val activeCallChat: CallStateDto? = null,
@@ -145,6 +148,7 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
         }
         tryRestoreSession()
         checkForUpdates(silent = true)
+        refreshCacheSize()
     }
 
     fun handleDeepLinkChat(chatId: Long) {
@@ -269,12 +273,9 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun openChat(chatId: Long) {
-        _state.update { it.copy(selectedChatId = chatId, activeCallChat = null) }
+        _state.update { it.copy(selectedChatId = chatId, activeCallChat = null, activeThread = null) }
         MessengerService.clearChatNotifications(getApplication(), chatId)
-        val chatType = _state.value.chats.find { it.id == chatId }?.chatType
-        if (chatType != null && chatType != "direct") {
-            loadChatMembers(chatId)
-        }
+        loadChatMembers(chatId)
         viewModelScope.launch {
             runCatching {
                 val page = api.listMessages(chatId, limit = 40)
@@ -1111,6 +1112,77 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun openThread(chatId: Long, messageId: Long) {
+        viewModelScope.launch {
+            runCatching { api.getThread(chatId, messageId) }
+                .onSuccess { thread -> _state.update { it.copy(activeThread = thread) } }
+                .onFailure { err ->
+                    _state.update { it.copy(error = err.message ?: "Не удалось открыть тред") }
+                }
+        }
+    }
+
+    fun closeThread() {
+        _state.update { it.copy(activeThread = null) }
+    }
+
+    fun sendThreadReply(chatId: Long, rootMessageId: Long, text: String) {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return
+        viewModelScope.launch {
+            runCatching { api.sendMessage(chatId, trimmed, replyToId = rootMessageId) }
+                .onSuccess { msg ->
+                    upsertMessage(msg)
+                    _state.update { st ->
+                        val thr = st.activeThread
+                        val nextThr = if (thr != null && thr.root.id == rootMessageId) {
+                            val nextReplies = if (thr.replies.any { it.id == msg.id }) {
+                                thr.replies
+                            } else {
+                                (thr.replies + msg).sortedBy { it.id }
+                            }
+                            thr.copy(root = thr.root.copy(replyCount = nextReplies.size), replies = nextReplies)
+                        } else {
+                            thr
+                        }
+                        val nextMsgs = st.messagesByChat[chatId]?.map { m ->
+                            if (m.id == rootMessageId) m.copy(replyCount = maxOf(m.replyCount, nextThr?.replies?.size ?: (m.replyCount + 1))) else m
+                        }
+                        st.copy(
+                            activeThread = nextThr,
+                            messagesByChat = if (nextMsgs != null) st.messagesByChat + (chatId to nextMsgs) else st.messagesByChat,
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(error = err.message ?: "Не удалось отправить ответ") }
+                }
+        }
+    }
+
+    fun refreshCacheSize() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val cacheDir = getApplication<Application>().cacheDir
+            val diskBytes = listOf("voice", "downloads").sumOf { sub ->
+                val dir = File(cacheDir, sub)
+                if (dir.exists()) dir.walkTopDown().filter { it.isFile }.sumOf { it.length() } else 0L
+            }
+            val memBytes = _state.value.imageCache.values.sumOf { it.allocationByteCount.toLong() }
+            _state.update { it.copy(cacheSizeBytes = diskBytes + memBytes) }
+        }
+    }
+
+    fun clearCache() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val cacheDir = getApplication<Application>().cacheDir
+            listOf("voice", "downloads").forEach { sub ->
+                File(cacheDir, sub).deleteRecursively()
+            }
+            inFlightOrFailedImages.clear()
+            _state.update { it.copy(imageCache = emptyMap(), cacheSizeBytes = 0L, error = "Кэш очищен") }
+        }
+    }
+
     fun clearError() {
         _state.update { it.copy(error = null) }
     }
@@ -1148,6 +1220,21 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
             is ServerEvent.MessageCreated -> {
                 upsertMessage(ev.message)
                 val st = _state.value
+                val thr = st.activeThread
+                if (thr != null && ev.message.chatId == thr.root.chatId && ev.message.replyTo?.id == thr.root.id) {
+                    _state.update { cur ->
+                        val active = cur.activeThread ?: return@update cur
+                        if (active.replies.any { it.id == ev.message.id }) return@update cur
+                        val nextReplies = (active.replies + ev.message).sortedBy { it.id }
+                        val nextMsgs = cur.messagesByChat[ev.message.chatId]?.map { m ->
+                            if (m.id == active.root.id) m.copy(replyCount = nextReplies.size) else m
+                        }
+                        cur.copy(
+                            activeThread = active.copy(root = active.root.copy(replyCount = nextReplies.size), replies = nextReplies),
+                            messagesByChat = if (nextMsgs != null) cur.messagesByChat + (ev.message.chatId to nextMsgs) else cur.messagesByChat,
+                        )
+                    }
+                }
                 val fromOther = ev.message.senderId != st.currentUser?.id
                 if (fromOther && st.selectedChatId != ev.message.chatId) {
                     val chat = st.chats.find { it.id == ev.message.chatId }
@@ -1202,6 +1289,28 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
             }
             is ServerEvent.UnreadCountUpdated -> _state.update { st ->
                 st.copy(chats = st.chats.map { if (it.id == ev.chatId) it.copy(unreadCount = ev.unreadCount) else it })
+            }
+            is ServerEvent.ReadPointerUpdated -> _state.update { st ->
+                val list = st.membersByChat[ev.chatId].orEmpty()
+                val next = if (list.any { it.userId == ev.userId }) {
+                    list.map { m ->
+                        if (m.userId == ev.userId) {
+                            m.copy(
+                                lastReadMessageId = maxOf(m.lastReadMessageId ?: 0L, ev.lastReadMessageId),
+                                lastReadAt = ev.lastReadAt,
+                            )
+                        } else {
+                            m
+                        }
+                    }
+                } else {
+                    list + ChatMemberDto(
+                        userId = ev.userId,
+                        lastReadMessageId = ev.lastReadMessageId,
+                        lastReadAt = ev.lastReadAt,
+                    )
+                }
+                st.copy(membersByChat = st.membersByChat + (ev.chatId to next))
             }
             is ServerEvent.PresenceChanged -> _state.update { st ->
                 val u = st.users[ev.userId] ?: return@update st

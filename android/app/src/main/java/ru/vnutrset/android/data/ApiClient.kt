@@ -138,6 +138,11 @@ class ApiClient(private val sessionStore: SessionStore) {
             AppJson.decodeFromString(authorizedText("GET", suffix, null))
         }
 
+    suspend fun getThread(chatId: Long, messageId: Long): ThreadDto =
+        withContext(Dispatchers.IO) {
+            AppJson.decodeFromString(authorizedText("GET", "/api/v1/chats/$chatId/messages/$messageId/thread", null))
+        }
+
     suspend fun sendMessage(
         chatId: Long,
         content: String,
@@ -709,6 +714,12 @@ class ApiClient(private val sessionStore: SessionStore) {
                 "unread_count_updated" -> ServerEvent.UnreadCountUpdated(
                     chatId = obj["chat_id"]?.jsonPrimitive?.longOrNull ?: return null,
                     unreadCount = obj["unread_count"]?.jsonPrimitive?.longOrNull ?: 0L,
+                )
+                "read_pointer_updated" -> ServerEvent.ReadPointerUpdated(
+                    chatId = obj["chat_id"]?.jsonPrimitive?.longOrNull ?: return null,
+                    userId = obj["user_id"]?.jsonPrimitive?.longOrNull ?: return null,
+                    lastReadMessageId = obj["last_read_message_id"]?.jsonPrimitive?.longOrNull ?: return null,
+                    lastReadAt = obj["last_read_at"]?.jsonPrimitive?.content ?: "",
                 )
                 "user_typing" -> ServerEvent.UserTyping(
                     chatId = obj["chat_id"]?.jsonPrimitive?.longOrNull ?: return null,

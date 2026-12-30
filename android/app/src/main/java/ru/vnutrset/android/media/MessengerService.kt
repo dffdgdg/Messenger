@@ -243,6 +243,7 @@ class MessengerService : Service() {
                 .setOngoing(true)
                 .setAutoCancel(true)
                 .setContentIntent(open)
+                .setFullScreenIntent(open, true)
                 .addAction(android.R.drawable.sym_action_call, "Ответить", accept)
                 .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Отклонить", decline)
                 .build()

@@ -56,6 +56,14 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                LaunchedEffect(state.incomingCall != null) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                        val incoming = state.incomingCall != null
+                        setShowWhenLocked(incoming)
+                        setTurnScreenOn(incoming)
+                    }
+                }
+
                 LaunchedEffect(state.error) {
                     val err = state.error ?: return@LaunchedEffect
                     snackbar.showSnackbar(err)
@@ -98,6 +106,9 @@ class MainActivity : ComponentActivity() {
                                     onDraftChange = { text -> vm.updateDraft(cid, text) },
                                     onToggleNotifications = { vm.toggleChatNotifications(cid) },
                                     onLoadFiles = { vm.loadChatFiles(cid) },
+                                    onOpenThread = { mid -> vm.openThread(cid, mid) },
+                                    onCloseThread = vm::closeThread,
+                                    onSendThreadReply = { rootMid, text -> vm.sendThreadReply(cid, rootMid, text) },
                                     onEditMessage = { mid, text -> vm.editMessage(cid, mid, text) },
                                     onDeleteMessage = { mid -> vm.deleteMessage(cid, mid) },
                                     onTyping = { vm.notifyTyping(cid) },
@@ -147,6 +158,8 @@ class MainActivity : ComponentActivity() {
                                     onUploadMyAvatar = vm::uploadMyAvatar,
                                     onDeleteMyAvatar = vm::deleteMyAvatar,
                                     onSetTheme = vm::setThemeMode,
+                                    onRefreshCacheSize = vm::refreshCacheSize,
+                                    onClearCache = vm::clearCache,
                                     onLogout = vm::logout,
                                 )
                             }

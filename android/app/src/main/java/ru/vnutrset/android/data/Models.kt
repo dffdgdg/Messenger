@@ -155,6 +155,7 @@ data class MessageDto(
     @SerialName("sender_id") val senderId: Long? = null,
     val content: String? = null,
     @SerialName("reply_to") val replyTo: MessagePreviewDto? = null,
+    @SerialName("reply_count") val replyCount: Int = 0,
     @SerialName("is_deleted") val isDeleted: Boolean = false,
     @SerialName("created_at") val createdAt: String = "",
     @SerialName("edited_at") val editedAt: String? = null,
@@ -170,6 +171,12 @@ data class MessagePageDto(
     val items: List<MessageDto> = emptyList(),
     @SerialName("has_older") val hasOlder: Boolean = false,
     @SerialName("has_newer") val hasNewer: Boolean = false,
+)
+
+@Serializable
+data class ThreadDto(
+    val root: MessageDto,
+    val replies: List<MessageDto> = emptyList(),
 )
 
 @Serializable
@@ -443,6 +450,12 @@ sealed interface ServerEvent {
         val message: CallChatMessageDto,
     ) : ServerEvent
     data class UnreadCountUpdated(val chatId: Long, val unreadCount: Long) : ServerEvent
+    data class ReadPointerUpdated(
+        val chatId: Long,
+        val userId: Long,
+        val lastReadMessageId: Long,
+        val lastReadAt: String,
+    ) : ServerEvent
     data class PresenceChanged(val userId: Long, val isOnline: Boolean) : ServerEvent
     data class StatusChanged(val userId: Long, val statusType: String) : ServerEvent
     data class MessagePinned(val chatId: Long, val messageId: Long, val pinnedAt: String) : ServerEvent

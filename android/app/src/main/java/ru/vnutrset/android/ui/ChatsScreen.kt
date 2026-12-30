@@ -107,6 +107,8 @@ fun ChatsScreen(
     onUploadMyAvatar: (Uri) -> Unit,
     onDeleteMyAvatar: () -> Unit,
     onSetTheme: (String) -> Unit,
+    onRefreshCacheSize: () -> Unit,
+    onClearCache: () -> Unit,
     onLogout: () -> Unit,
 ) {
     var tab by remember { mutableIntStateOf(0) }
@@ -396,7 +398,13 @@ fun ChatsScreen(
     }
 
     if (statusDialogOpen) {
+        LaunchedEffect(Unit) { onRefreshCacheSize() }
         val me = state.currentUser
+        val cacheLabel = if (state.cacheSizeBytes >= 1024L * 1024L) {
+            "%.1f МБ".format(state.cacheSizeBytes / (1024.0 * 1024.0))
+        } else {
+            "${state.cacheSizeBytes / 1024L} КБ"
+        }
         val options = listOf("online", "away", "busy", "do_not_disturb")
         AlertDialog(
             onDismissRequest = { statusDialogOpen = false },
@@ -459,6 +467,20 @@ fun ChatsScreen(
                                     statusDialogOpen = false
                                 },
                             )
+                        }
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = "Кэш: $cacheLabel",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = onClearCache) {
+                            Text("Очистить")
                         }
                     }
                 }

@@ -30,9 +30,11 @@ import ru.vnutrset.android.data.CallHistoryItemDto
 import ru.vnutrset.android.data.CallPresentationDto
 import ru.vnutrset.android.data.CallStateDto
 import ru.vnutrset.android.data.ChatDto
+import ru.vnutrset.android.data.GlobalSearchHitDto
 import ru.vnutrset.android.data.MessageDto
 import ru.vnutrset.android.data.MessageFileDto
 import ru.vnutrset.android.data.PendingUploadDto
+import ru.vnutrset.android.data.PollDto
 import ru.vnutrset.android.data.PresentationKind
 import ru.vnutrset.android.data.RealtimeWsClient
 import ru.vnutrset.android.data.ServerEvent
@@ -67,6 +69,8 @@ data class UiState(
     val voicePlay: VoicePlayState = VoicePlayState(),
     val typingByChat: Map<Long, Set<Long>> = emptyMap(),
     val searchResultsByChat: Map<Long, List<MessageDto>?> = emptyMap(),
+    val globalSearchResults: List<GlobalSearchHitDto> = emptyList(),
+    val pinnedByChat: Map<Long, List<MessageDto>> = emptyMap(),
     val callHistory: List<CallHistoryItemDto> = emptyList(),
     val callChatMessages: List<CallChatMessageDto> = emptyList(),
     val activeCallChat: CallStateDto? = null,
@@ -257,13 +261,21 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
             runCatching {
                 val page = api.listMessages(chatId, limit = 40)
                 val call = runCatching { api.getActiveCall(chatId) }.getOrNull()
-                Triple(page.items, page.hasOlder, call)
-            }.onSuccess { (items, hasOlder, call) ->
+                val pinned = runCatching { api.listPinned(chatId) }.getOrDefault(emptyList())
+                listOf(page.items, page.hasOlder, call, pinned)
+            }.onSuccess { res ->
+                @Suppress("UNCHECKED_CAST")
+                val items = res[0] as List<MessageDto>
+                val hasOlder = res[1] as Boolean
+                val call = res[2] as CallStateDto?
+                @Suppress("UNCHECKED_CAST")
+                val pinned = res[3] as List<MessageDto>
                 val sorted = items.sortedBy { it.id }
                 _state.update { st ->
                     st.copy(
                         messagesByChat = st.messagesByChat + (chatId to sorted),
                         hasOlderByChat = st.hasOlderByChat + (chatId to hasOlder),
+                        pinnedByChat = st.pinnedByChat + (chatId to pinned),
                         activeCallChat = call,
                         chats = st.chats.map { if (it.id == chatId) it.copy(unreadCount = 0) else it },
                     )
@@ -532,6 +544,85 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun searchGlobal(query: String) {
+        val trimmed = query.trim()
+        if (trimmed.length < 2) {
+            _state.update { it.copy(globalSearchResults = emptyList()) }
+            return
+        }
+        viewModelScope.launch {
+            runCatching { api.searchGlobal(trimmed) }
+                .onSuccess { hits -> _state.update { it.copy(globalSearchResults = hits) } }
+        }
+    }
+
+    fun togglePin(chatId: Long, messageId: Long, currentlyPinned: Boolean) {
+        viewModelScope.launch {
+            runCatching {
+                if (currentlyPinned) api.unpinMessage(chatId, messageId) else api.pinMessage(chatId, messageId)
+            }.onSuccess {
+                refreshPinned(chatId)
+            }.onFailure { err ->
+                _state.update { it.copy(error = err.message ?: "Не удалось изменить закреп") }
+            }
+        }
+    }
+
+    private fun refreshPinned(chatId: Long) {
+        viewModelScope.launch {
+            runCatching { api.listPinned(chatId) }
+                .onSuccess { pinned ->
+                    _state.update { st ->
+                        st.copy(pinnedByChat = st.pinnedByChat + (chatId to pinned))
+                    }
+                }
+        }
+    }
+
+    fun votePollOption(chatId: Long, messageId: Long, poll: PollDto, optionId: Long) {
+        viewModelScope.launch {
+            val nextOptions = if (poll.allowsMultipleAnswers) {
+                val cur = poll.myOptionIds.toMutableSet()
+                if (!cur.add(optionId)) cur.remove(optionId)
+                cur.toList()
+            } else {
+                if (poll.myOptionIds.contains(optionId)) emptyList() else listOf(optionId)
+            }
+            runCatching {
+                if (nextOptions.isEmpty()) api.retractPollVote(poll.id) else api.votePoll(poll.id, nextOptions)
+            }.onSuccess { updated ->
+                applyPollUpdate(chatId, messageId, updated)
+            }.onFailure { err ->
+                _state.update { it.copy(error = err.message ?: "Ошибка голосования") }
+            }
+        }
+    }
+
+    private fun applyPollUpdate(chatId: Long, messageId: Long, poll: PollDto) {
+        _state.update { st ->
+            val list = st.messagesByChat[chatId]?.map { m ->
+                if (m.id == messageId) m.copy(poll = poll) else m
+            } ?: return@update st
+            st.copy(messagesByChat = st.messagesByChat + (chatId to list))
+        }
+    }
+
+    fun setMyStatus(statusType: String) {
+        viewModelScope.launch {
+            runCatching { api.setMyStatus(statusType) }
+                .onSuccess {
+                    _state.update { st ->
+                        val me = st.currentUser?.copy(statusType = statusType)
+                        val nextUsers = if (me != null) st.users + (me.id to me) else st.users
+                        st.copy(currentUser = me, users = nextUsers)
+                    }
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(error = err.message ?: "Не удалось сменить статус") }
+                }
+        }
+    }
+
     fun sendCallChatMessage(text: String) {
         val callId = _state.value.activeCall?.callId ?: return
         val trimmed = text.trim()
@@ -770,6 +861,54 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
             is ServerEvent.PresenceChanged -> _state.update { st ->
                 val u = st.users[ev.userId] ?: return@update st
                 st.copy(users = st.users + (ev.userId to u.copy(isOnline = ev.isOnline)))
+            }
+            is ServerEvent.StatusChanged -> _state.update { st ->
+                val u = st.users[ev.userId]?.copy(statusType = ev.statusType)
+                val me = if (st.currentUser?.id == ev.userId) {
+                    st.currentUser.copy(statusType = ev.statusType)
+                } else {
+                    st.currentUser
+                }
+                st.copy(
+                    users = if (u != null) st.users + (ev.userId to u) else st.users,
+                    currentUser = me,
+                )
+            }
+            is ServerEvent.MessagePinned -> {
+                _state.update { st ->
+                    val list = st.messagesByChat[ev.chatId]?.map { m ->
+                        if (m.id == ev.messageId) m.copy(pinnedAt = ev.pinnedAt) else m
+                    }
+                    if (list != null) st.copy(messagesByChat = st.messagesByChat + (ev.chatId to list)) else st
+                }
+                if (_state.value.selectedChatId == ev.chatId) refreshPinned(ev.chatId)
+            }
+            is ServerEvent.MessageUnpinned -> {
+                _state.update { st ->
+                    val list = st.messagesByChat[ev.chatId]?.map { m ->
+                        if (m.id == ev.messageId) m.copy(pinnedAt = null) else m
+                    }
+                    val pinned = st.pinnedByChat[ev.chatId]?.filterNot { it.id == ev.messageId }
+                    st.copy(
+                        messagesByChat = if (list != null) st.messagesByChat + (ev.chatId to list) else st.messagesByChat,
+                        pinnedByChat = if (pinned != null) st.pinnedByChat + (ev.chatId to pinned) else st.pinnedByChat,
+                    )
+                }
+            }
+            is ServerEvent.PollUpdated -> {
+                val inlinePoll = ev.poll
+                if (inlinePoll != null) {
+                    applyPollUpdate(ev.chatId, ev.messageId, inlinePoll)
+                } else {
+                    val pollId = _state.value.messagesByChat[ev.chatId]
+                        ?.find { it.id == ev.messageId }?.poll?.id
+                    if (pollId != null) {
+                        viewModelScope.launch {
+                            runCatching { api.getPoll(pollId) }
+                                .onSuccess { applyPollUpdate(ev.chatId, ev.messageId, it) }
+                        }
+                    }
+                }
             }
             is ServerEvent.ChatUpdated -> _state.update { st ->
                 val exists = st.chats.any { it.id == ev.chat.id }

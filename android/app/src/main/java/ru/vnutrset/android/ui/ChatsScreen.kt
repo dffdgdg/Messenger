@@ -27,16 +27,19 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -54,7 +57,22 @@ import androidx.compose.ui.unit.dp
 import ru.vnutrset.android.BuildConfig
 import ru.vnutrset.android.data.CallHistoryItemDto
 import ru.vnutrset.android.data.ChatDto
+import ru.vnutrset.android.data.GlobalSearchHitDto
 import ru.vnutrset.android.data.UserSummaryDto
+
+private fun statusLabel(status: String): String = when (status) {
+    "away" -> "Отошёл"
+    "busy" -> "Занят"
+    "do_not_disturb" -> "Не беспокоить"
+    else -> "В сети"
+}
+
+private fun statusColor(status: String): Color = when (status) {
+    "away" -> Color(0xFFF59E0B)
+    "busy" -> DangerRed
+    "do_not_disturb" -> Color(0xFFA855F7)
+    else -> BrandGreen
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -63,6 +81,8 @@ fun ChatsScreen(
     onOpenChat: (Long) -> Unit,
     onOpenDirectUser: (Long) -> Unit,
     onCallChat: (Long) -> Unit,
+    onGlobalSearch: (String) -> Unit,
+    onSetStatus: (String) -> Unit,
     onRefresh: () -> Unit,
     onCheckUpdates: () -> Unit,
     onInstallUpdate: () -> Unit,
@@ -70,6 +90,7 @@ fun ChatsScreen(
 ) {
     var tab by remember { mutableIntStateOf(0) }
     var query by remember { mutableStateOf("") }
+    var statusDialogOpen by remember { mutableStateOf(false) }
 
     val filteredChats = remember(state.chats, state.users, query) {
         val q = query.trim().lowercase()
@@ -106,12 +127,13 @@ fun ChatsScreen(
                         )
                         Text(
                             text = if (state.wsConnected) {
-                                "В сети · v${BuildConfig.VERSION_NAME}"
+                                "${statusLabel(state.currentUser?.statusType ?: "online")} · v${BuildConfig.VERSION_NAME}"
                             } else {
                                 "Подключение… · v${BuildConfig.VERSION_NAME}"
                             },
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (state.wsConnected) BrandGreen else TextSecondary,
+                            color = if (state.wsConnected) statusColor(state.currentUser?.statusType ?: "online") else TextSecondary,
+                            modifier = Modifier.clickable { statusDialogOpen = true },
                         )
                     }
                 },
@@ -186,9 +208,12 @@ fun ChatsScreen(
             if (tab != 2) {
                 OutlinedTextField(
                     value = query,
-                    onValueChange = { query = it },
+                    onValueChange = {
+                        query = it
+                        if (tab == 0) onGlobalSearch(it)
+                    },
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                    placeholder = { Text(if (tab == 0) "Поиск чата…" else "Поиск сотрудника…") },
+                    placeholder = { Text(if (tab == 0) "Поиск чатов и сообщений…" else "Поиск сотрудника…") },
                     singleLine = true,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -200,6 +225,20 @@ fun ChatsScreen(
                 0 -> LazyColumn(modifier = Modifier.fillMaxSize()) {
                     items(filteredChats, key = { it.id }) { chat ->
                         ChatRow(chat = chat, state = state, onClick = { onOpenChat(chat.id) })
+                    }
+                    if (query.trim().length >= 2 && state.globalSearchResults.isNotEmpty()) {
+                        item("gs_header") {
+                            Text(
+                                text = "СООБЩЕНИЯ",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                            )
+                        }
+                        items(state.globalSearchResults, key = { "gs_${it.message.id}" }) { hit ->
+                            GlobalHitRow(hit = hit, state = state, onClick = { onOpenChat(hit.chatId) })
+                        }
                     }
                 }
                 1 -> LazyColumn(modifier = Modifier.fillMaxSize()) {
@@ -226,6 +265,68 @@ fun ChatsScreen(
                 }
             }
         }
+    }
+
+    if (statusDialogOpen) {
+        val options = listOf("online", "away", "busy", "do_not_disturb")
+        AlertDialog(
+            onDismissRequest = { statusDialogOpen = false },
+            title = { Text("Мой статус") },
+            text = {
+                Column {
+                    for (code in options) {
+                        ListItem(
+                            headlineContent = { Text(statusLabel(code)) },
+                            leadingContent = {
+                                Box(
+                                    modifier = Modifier
+                                        .size(12.dp)
+                                        .clip(CircleShape)
+                                        .background(statusColor(code)),
+                                )
+                            },
+                            modifier = Modifier.clickable {
+                                onSetStatus(code)
+                                statusDialogOpen = false
+                            },
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { statusDialogOpen = false }) { Text("Закрыть") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun GlobalHitRow(
+    hit: GlobalSearchHitDto,
+    state: UiState,
+    onClick: () -> Unit,
+) {
+    val chatTitle = state.chats.find { it.id == hit.chatId }?.title(state.users) ?: "Чат #${hit.chatId}"
+    val sender = hit.message.senderId?.let { state.users[it]?.displayName() } ?: "Система"
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+    ) {
+        Text(
+            text = "$chatTitle · $sender",
+            style = MaterialTheme.typography.labelSmall,
+            color = BrandBlue,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Text(
+            text = hit.message.content ?: "Вложение",
+            style = MaterialTheme.typography.bodySmall,
+            color = TextPrimary,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -303,9 +404,9 @@ private fun ContactRow(
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(user.displayName(), fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
-                text = "@${user.username} · " + if (user.isOnline) "В сети" else "Не в сети",
+                text = "@${user.username} · " + if (user.isOnline) statusLabel(user.statusType) else "Не в сети",
                 style = MaterialTheme.typography.bodySmall,
-                color = if (user.isOnline) BrandGreen else TextSecondary,
+                color = if (user.isOnline) statusColor(user.statusType) else TextSecondary,
             )
         }
     }

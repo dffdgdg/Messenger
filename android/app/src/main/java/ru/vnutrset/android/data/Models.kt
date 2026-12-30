@@ -31,7 +31,7 @@ data class UserSummaryDto(
     val midname: String? = null,
     @SerialName("department_id") val departmentId: Long? = null,
     @SerialName("avatar_url") val avatarUrl: String? = null,
-    @SerialName("status_type") val statusType: String = "available",
+    @SerialName("status_type") val statusType: String = "online",
     @SerialName("is_online") val isOnline: Boolean = false,
     @SerialName("is_banned") val isBanned: Boolean = false,
     val roles: UserRolesDto = UserRolesDto(),
@@ -105,6 +105,48 @@ data class MessageReactionDto(
 )
 
 @Serializable
+data class PollOptionDto(
+    val id: Long,
+    val text: String,
+    val position: Int = 0,
+    @SerialName("votes_count") val votesCount: Long = 0,
+)
+
+@Serializable
+data class PollDto(
+    val id: Long,
+    @SerialName("is_anonymous") val isAnonymous: Boolean = false,
+    @SerialName("allows_multiple_answers") val allowsMultipleAnswers: Boolean = false,
+    @SerialName("closes_at") val closesAt: String? = null,
+    @SerialName("total_votes") val totalVotes: Long = 0,
+    val options: List<PollOptionDto> = emptyList(),
+    @SerialName("my_option_ids") val myOptionIds: List<Long> = emptyList(),
+)
+
+@Serializable
+data class VotePollRequest(
+    @SerialName("option_ids") val optionIds: List<Long>,
+)
+
+@Serializable
+data class SetStatusRequest(
+    @SerialName("status_type") val statusType: String,
+    @SerialName("expires_at") val expiresAt: String? = null,
+)
+
+@Serializable
+data class GlobalSearchHitDto(
+    @SerialName("chat_id") val chatId: Long,
+    val message: MessageDto,
+)
+
+@Serializable
+data class GlobalSearchResultsDto(
+    val items: List<GlobalSearchHitDto> = emptyList(),
+    @SerialName("has_older") val hasOlder: Boolean = false,
+)
+
+@Serializable
 data class MessageDto(
     val id: Long,
     @SerialName("chat_id") val chatId: Long,
@@ -115,8 +157,10 @@ data class MessageDto(
     @SerialName("is_deleted") val isDeleted: Boolean = false,
     @SerialName("created_at") val createdAt: String = "",
     @SerialName("edited_at") val editedAt: String? = null,
+    @SerialName("pinned_at") val pinnedAt: String? = null,
     val files: List<MessageFileDto> = emptyList(),
     val voice: VoiceMessageDto? = null,
+    val poll: PollDto? = null,
     val reactions: List<MessageReactionDto> = emptyList(),
 )
 
@@ -340,6 +384,10 @@ sealed interface ServerEvent {
     ) : ServerEvent
     data class UnreadCountUpdated(val chatId: Long, val unreadCount: Long) : ServerEvent
     data class PresenceChanged(val userId: Long, val isOnline: Boolean) : ServerEvent
+    data class StatusChanged(val userId: Long, val statusType: String) : ServerEvent
+    data class MessagePinned(val chatId: Long, val messageId: Long, val pinnedAt: String) : ServerEvent
+    data class MessageUnpinned(val chatId: Long, val messageId: Long) : ServerEvent
+    data class PollUpdated(val chatId: Long, val messageId: Long, val poll: PollDto?) : ServerEvent
     data class ChatUpdated(val chat: ChatDto) : ServerEvent
     data class ChatRemoved(val chatId: Long) : ServerEvent
     data class CallInvited(val state: CallStateDto) : ServerEvent

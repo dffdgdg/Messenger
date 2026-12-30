@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Crisp «ВнутрьСеть» chat bubble glyph centered inside adaptive safe zone -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M34,34 L74,34 C79.5,34 84,38.5 84,44 L84,60 C84,65.5 79.5,70 74,70 L52,70 L39,80 L41,70 L34,70 C28.5,70 24,65.5 24,60 L24,44 C24,38.5 28.5,34 34,34 Z" />
+    <path
+        android:fillColor="#2563EB"
+        android:pathData="M42,52 m-3.6,0 a3.6,3.6 0 1,0 7.2,0 a3.6,3.6 0 1,0 -7.2,0" />
+    <path
+        android:fillColor="#2563EB"
+        android:pathData="M54,52 m-3.6,0 a3.6,3.6 0 1,0 7.2,0 a3.6,3.6 0 1,0 -7.2,0" />
+    <path
+        android:fillColor="#2563EB"
+        android:pathData="M66,52 m-3.6,0 a3.6,3.6 0 1,0 7.2,0 a3.6,3.6 0 1,0 -7.2,0" />
+</vector>

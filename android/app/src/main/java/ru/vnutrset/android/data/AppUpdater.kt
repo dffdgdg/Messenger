@@ -35,9 +35,12 @@ object AppUpdater {
         .build()
 
     suspend fun checkForUpdate(): AppUpdateManifest? = withContext(Dispatchers.IO) {
+        val bust = System.currentTimeMillis()
+        val sep = if (BuildConfig.UPDATE_MANIFEST_URL.contains('?')) '&' else '?'
         val req = Request.Builder()
-            .url(BuildConfig.UPDATE_MANIFEST_URL)
-            .header("Cache-Control", "no-cache")
+            .url("${BuildConfig.UPDATE_MANIFEST_URL}${sep}t=$bust")
+            .header("Cache-Control", "no-cache, no-store")
+            .header("Pragma", "no-cache")
             .build()
         http.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) return@withContext null

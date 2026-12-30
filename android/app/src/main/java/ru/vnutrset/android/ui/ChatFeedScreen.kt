@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -81,6 +82,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import ru.vnutrset.android.data.MessageDto
 import ru.vnutrset.android.data.MessageFileDto
+import ru.vnutrset.android.data.PollDto
 
 private val QUICK_REACTIONS = listOf("👍", "❤️", "😂", "😮", "🔥", "🎉")
 
@@ -98,6 +100,8 @@ fun ChatFeedScreen(
     onSearch: (String) -> Unit,
     onClearSearch: () -> Unit,
     onToggleReaction: (Long, String) -> Unit,
+    onTogglePin: (Long, Boolean) -> Unit,
+    onVotePoll: (Long, PollDto, Long) -> Unit,
     onRequestImage: (String) -> Unit,
     onAttachDocument: (Uri) -> Unit,
     onRemovePendingUpload: (String) -> Unit,
@@ -132,6 +136,8 @@ fun ChatFeedScreen(
     var lightboxBmp by remember { mutableStateOf<Bitmap?>(null) }
     var searchOpen by remember(chatId) { mutableStateOf(false) }
     var searchQuery by remember(chatId) { mutableStateOf("") }
+    var pinnedIdx by remember(chatId) { mutableStateOf(0) }
+    val pinnedList = state.pinnedByChat[chatId].orEmpty()
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) onAttachDocument(uri)
@@ -370,6 +376,39 @@ fun ChatFeedScreen(
                     }
                 }
             }
+            if (pinnedList.isNotEmpty() && !searchOpen) {
+                val safeIdx = pinnedIdx % pinnedList.size
+                val pinMsg = pinnedList[safeIdx]
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(SurfaceAlt)
+                        .clickable { pinnedIdx = (safeIdx + 1) % pinnedList.size }
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        Icons.Default.PushPin,
+                        contentDescription = null,
+                        tint = BrandBlue,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (pinnedList.size > 1) "Закреплённое (${safeIdx + 1}/${pinnedList.size})" else "Закреплённое",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = BrandBlue,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = pinMsg.content ?: "Вложение",
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
             if (state.activeCallChat != null) {
                 Row(
                     modifier = Modifier
@@ -428,6 +467,7 @@ fun ChatFeedScreen(
                         onRequestImage = onRequestImage,
                         onOpenLightbox = { lightboxBmp = it },
                         onOpenFile = onOpenFile,
+                        onVotePoll = { poll, optId -> onVotePoll(msg.id, poll, optId) },
                         onToggleVoicePlay = onToggleVoicePlay,
                         onCycleVoiceSpeed = onCycleVoiceSpeed,
                     )
@@ -467,6 +507,14 @@ fun ChatFeedScreen(
                     modifier = Modifier.clickable {
                         editingMsg = null
                         replyTo = msg
+                        menuMsg = null
+                    },
+                )
+                ListItem(
+                    headlineContent = { Text(if (msg.pinnedAt != null) "Открепить" else "Закрепить") },
+                    leadingContent = { Icon(Icons.Default.PushPin, contentDescription = null) },
+                    modifier = Modifier.clickable {
+                        onTogglePin(msg.id, msg.pinnedAt != null)
                         menuMsg = null
                     },
                 )
@@ -523,6 +571,7 @@ private fun MessageBubble(
     onRequestImage: (String) -> Unit,
     onOpenLightbox: (Bitmap) -> Unit,
     onOpenFile: (MessageFileDto) -> Unit,
+    onVotePoll: (PollDto, Long) -> Unit,
     onToggleVoicePlay: (Long, String, Int) -> Unit,
     onCycleVoiceSpeed: () -> Unit,
 ) {
@@ -651,6 +700,57 @@ private fun MessageBubble(
                             val sp = if (vp.speed == 1f) "1×" else if (vp.speed == 1.5f) "1.5×" else "2×"
                             Text(sp, color = Color.White, style = MaterialTheme.typography.labelSmall)
                         }
+                    }
+                }
+                msg.poll?.let { poll ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        for (opt in poll.options.sortedBy { it.position }) {
+                            val voted = poll.myOptionIds.contains(opt.id)
+                            val pct = if (poll.totalVotes > 0) {
+                                ((opt.votesCount * 100) / poll.totalVotes).toInt()
+                            } else {
+                                0
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (voted) Color.White.copy(alpha = 0.25f) else Color.Black.copy(alpha = 0.2f))
+                                    .clickable { onVotePoll(poll, opt.id) }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                            ) {
+                                Row(modifier = Modifier.fillMaxWidth()) {
+                                    Text(
+                                        text = (if (voted) "✓ " else "") + opt.text,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Color.White,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Text(
+                                        text = "$pct% (${opt.votesCount})",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White.copy(alpha = 0.85f),
+                                    )
+                                }
+                                Spacer(Modifier.height(3.dp))
+                                LinearProgressIndicator(
+                                    progress = { (pct / 100f).coerceIn(0f, 1f) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    color = Color.White,
+                                    trackColor = Color.White.copy(alpha = 0.25f),
+                                )
+                            }
+                        }
+                        Text(
+                            text = "Голосов: ${poll.totalVotes}" + if (poll.isAnonymous) " · анонимный" else "",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.78f),
+                        )
                     }
                 }
                 if (msg.isDeleted) {

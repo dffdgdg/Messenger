@@ -251,6 +251,44 @@ class ApiClient(private val sessionStore: SessionStore) {
             AppJson.decodeFromString<SearchResultsDto>(raw).items
         }
 
+    suspend fun searchGlobal(query: String): List<GlobalSearchHitDto> =
+        withContext(Dispatchers.IO) {
+            val payload = AppJson.encodeToString(SearchMessagesRequest(query = query.trim(), limit = 25))
+            val raw = authorizedText("POST", "/api/v1/search", payload)
+            AppJson.decodeFromString<GlobalSearchResultsDto>(raw).items
+        }
+
+    suspend fun listPinned(chatId: Long): List<MessageDto> = withContext(Dispatchers.IO) {
+        AppJson.decodeFromString(authorizedText("GET", "/api/v1/chats/$chatId/pinned", null))
+    }
+
+    suspend fun pinMessage(chatId: Long, messageId: Long) = withContext(Dispatchers.IO) {
+        authorizedText("POST", "/api/v1/chats/$chatId/messages/$messageId/pin", "")
+    }
+
+    suspend fun unpinMessage(chatId: Long, messageId: Long) = withContext(Dispatchers.IO) {
+        authorizedText("DELETE", "/api/v1/chats/$chatId/messages/$messageId/pin", null)
+    }
+
+    suspend fun votePoll(pollId: Long, optionIds: List<Long>): PollDto =
+        withContext(Dispatchers.IO) {
+            val payload = AppJson.encodeToString(VotePollRequest(optionIds))
+            AppJson.decodeFromString(authorizedText("POST", "/api/v1/polls/$pollId/vote", payload))
+        }
+
+    suspend fun retractPollVote(pollId: Long): PollDto = withContext(Dispatchers.IO) {
+        AppJson.decodeFromString(authorizedText("DELETE", "/api/v1/polls/$pollId/vote", null))
+    }
+
+    suspend fun getPoll(pollId: Long): PollDto = withContext(Dispatchers.IO) {
+        AppJson.decodeFromString(authorizedText("GET", "/api/v1/polls/$pollId", null))
+    }
+
+    suspend fun setMyStatus(statusType: String) = withContext(Dispatchers.IO) {
+        val payload = AppJson.encodeToString(SetStatusRequest(statusType = statusType))
+        authorizedText("POST", "/api/v1/users/me/status", payload)
+    }
+
     suspend fun listCallHistory(filter: String = "all"): List<CallHistoryItemDto> =
         withContext(Dispatchers.IO) {
             val raw = authorizedText("GET", "/api/v1/calls/history?filter=$filter&limit=50", null)
@@ -569,6 +607,28 @@ class ApiClient(private val sessionStore: SessionStore) {
                     userId = obj["user_id"]?.jsonPrimitive?.longOrNull ?: return null,
                     isOnline = obj["is_online"]?.jsonPrimitive?.booleanOrNull ?: false,
                 )
+                "status_changed" -> ServerEvent.StatusChanged(
+                    userId = obj["user_id"]?.jsonPrimitive?.longOrNull ?: return null,
+                    statusType = obj["status_type"]?.jsonPrimitive?.content ?: "online",
+                )
+                "message_pinned" -> ServerEvent.MessagePinned(
+                    chatId = obj["chat_id"]?.jsonPrimitive?.longOrNull ?: return null,
+                    messageId = obj["message_id"]?.jsonPrimitive?.longOrNull ?: return null,
+                    pinnedAt = obj["pinned_at"]?.jsonPrimitive?.content ?: "",
+                )
+                "message_unpinned" -> ServerEvent.MessageUnpinned(
+                    chatId = obj["chat_id"]?.jsonPrimitive?.longOrNull ?: return null,
+                    messageId = obj["message_id"]?.jsonPrimitive?.longOrNull ?: return null,
+                )
+                "poll_updated" -> {
+                    val pollEl = obj["poll"]
+                    val poll = if (pollEl is JsonObject) AppJson.decodeFromJsonElement<PollDto>(pollEl) else null
+                    ServerEvent.PollUpdated(
+                        chatId = obj["chat_id"]?.jsonPrimitive?.longOrNull ?: return null,
+                        messageId = obj["message_id"]?.jsonPrimitive?.longOrNull ?: return null,
+                        poll = poll,
+                    )
+                }
                 "chat_updated" -> ServerEvent.ChatUpdated(
                     AppJson.decodeFromJsonElement<ChatDto>(obj["chat"] ?: return null),
                 )

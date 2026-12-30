@@ -213,6 +213,54 @@ data class KanbanCardDto(
 )
 
 @Serializable
+data class KanbanChecklistItemDto(
+    val id: Long,
+    @SerialName("card_id") val cardId: Long,
+    val text: String,
+    @SerialName("is_done") val isDone: Boolean = false,
+    val position: Int = 0,
+)
+
+@Serializable
+data class KanbanCommentDto(
+    val id: Long,
+    @SerialName("card_id") val cardId: Long,
+    @SerialName("author_id") val authorId: Long? = null,
+    val body: String,
+    @SerialName("created_at") val createdAt: String = "",
+)
+
+@Serializable
+data class KanbanCardDetailsDto(
+    val card: KanbanCardDto,
+    val checklist: List<KanbanChecklistItemDto> = emptyList(),
+    val comments: List<KanbanCommentDto> = emptyList(),
+)
+
+@Serializable
+data class MoveKanbanCardRequest(
+    val column: String,
+    val position: Int = 0,
+)
+
+@Serializable
+data class UpdateChecklistItemRequest(
+    @SerialName("is_done") val isDone: Boolean,
+)
+
+@Serializable
+data class CreateKanbanCommentRequest(
+    val body: String,
+)
+
+@Serializable
+data class ApiMetaDto(
+    val service: String = "",
+    val version: String = "",
+    @SerialName("protocol_version") val protocolVersion: Int = 1,
+)
+
+@Serializable
 data class ActiveSessionDto(
     @SerialName("family_id") val familyId: String,
     @SerialName("created_at") val createdAt: String = "",

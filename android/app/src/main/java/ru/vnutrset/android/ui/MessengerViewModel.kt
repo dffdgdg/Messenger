@@ -34,6 +34,7 @@ import ru.vnutrset.android.data.ChatDto
 import ru.vnutrset.android.data.ChatFolderDto
 import ru.vnutrset.android.data.ChatMemberDto
 import ru.vnutrset.android.data.GlobalSearchHitDto
+import ru.vnutrset.android.data.KanbanCardDetailsDto
 import ru.vnutrset.android.data.KanbanCardDto
 import ru.vnutrset.android.data.MessageDto
 import ru.vnutrset.android.data.MessageFileDto
@@ -97,6 +98,8 @@ data class UiState(
     val presentation: CallPresentationDto? = null,
     val boardElements: List<BoardElementDto> = emptyList(),
     val kanbanCards: List<KanbanCardDto> = emptyList(),
+    val activeKanbanDetails: KanbanCardDetailsDto? = null,
+    val protocolWarning: String? = null,
     val screenFrame: ScreenFrame? = null,
     val callMuted: Boolean = false,
     val callSpeaker: Boolean = true,
@@ -253,6 +256,7 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(initialized = true, loading = false, currentUser = user, error = null) }
         MessengerService.update(getApplication(), "В сети (${user.displayName()})", inCall = false)
         wsClient.start()
+        checkProtocolCompatibility()
         refreshWorkspace()
         pendingDeepLinkChatId?.let { cid ->
             pendingDeepLinkChatId = null
@@ -1180,6 +1184,7 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
                 callChatMessages = emptyList(),
                 boardElements = emptyList(),
                 kanbanCards = emptyList(),
+                activeKanbanDetails = null,
                 screenFrame = null,
                 speakingUsers = emptySet(),
             )
@@ -1464,6 +1469,105 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private fun checkProtocolCompatibility() {
+        viewModelScope.launch {
+            runCatching { api.fetchMeta() }
+                .onSuccess { meta ->
+                    val warning = if (meta.protocolVersion != ApiClient.EXPECTED_PROTOCOL_VERSION) {
+                        "Версия протокола сервера (${meta.protocolVersion}) отличается от клиента (${ApiClient.EXPECTED_PROTOCOL_VERSION}). Обновите приложение."
+                    } else {
+                        null
+                    }
+                    _state.update { it.copy(protocolWarning = warning) }
+                }
+        }
+    }
+
+    fun closePoll(chatId: Long, messageId: Long, pollId: Long) {
+        viewModelScope.launch {
+            runCatching { api.closePoll(pollId) }
+                .onSuccess { updated ->
+                    applyPollUpdate(chatId, messageId, updated)
+                    _state.update { it.copy(error = "Опрос закрыт") }
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(error = err.message ?: "Не удалось закрыть опрос") }
+                }
+        }
+    }
+
+    fun openKanbanCard(deptId: Long, cardId: Long) {
+        viewModelScope.launch {
+            runCatching { api.getKanbanCardDetails(deptId, cardId) }
+                .onSuccess { details -> _state.update { it.copy(activeKanbanDetails = details) } }
+                .onFailure { err ->
+                    _state.update { it.copy(error = err.message ?: "Не удалось загрузить задачу") }
+                }
+        }
+    }
+
+    fun closeKanbanCard() {
+        _state.update { it.copy(activeKanbanDetails = null) }
+    }
+
+    fun moveKanbanCard(deptId: Long, cardId: Long, column: String) {
+        viewModelScope.launch {
+            runCatching { api.moveKanbanCard(deptId, cardId, column, 0) }
+                .onSuccess { updated ->
+                    _state.update { st ->
+                        val nextCards = st.kanbanCards.map { if (it.id == updated.id) updated else it }
+                        val nextDet = st.activeKanbanDetails?.let { d ->
+                            if (d.card.id == updated.id) d.copy(card = updated) else d
+                        }
+                        st.copy(kanbanCards = nextCards, activeKanbanDetails = nextDet)
+                    }
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(error = err.message ?: "Не удалось переместить задачу") }
+                }
+        }
+    }
+
+    fun toggleKanbanChecklist(deptId: Long, cardId: Long, itemId: Long, isDone: Boolean) {
+        viewModelScope.launch {
+            runCatching { api.toggleKanbanChecklist(deptId, cardId, itemId, isDone) }
+                .onSuccess { updated ->
+                    _state.update { st ->
+                        val nextDet = st.activeKanbanDetails?.let { d ->
+                            if (d.card.id == cardId) {
+                                d.copy(checklist = d.checklist.map { if (it.id == itemId) updated else it })
+                            } else {
+                                d
+                            }
+                        }
+                        st.copy(activeKanbanDetails = nextDet)
+                    }
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(error = err.message ?: "Не удалось обновить чеклист") }
+                }
+        }
+    }
+
+    fun addKanbanComment(deptId: Long, cardId: Long, body: String) {
+        val clean = body.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            runCatching { api.addKanbanComment(deptId, cardId, clean) }
+                .onSuccess { comment ->
+                    _state.update { st ->
+                        val nextDet = st.activeKanbanDetails?.let { d ->
+                            if (d.card.id == cardId) d.copy(comments = d.comments + comment) else d
+                        }
+                        st.copy(activeKanbanDetails = nextDet)
+                    }
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(error = err.message ?: "Не удалось добавить комментарий") }
+                }
+        }
+    }
+
     fun clearError() {
         _state.update { it.copy(error = null) }
     }
@@ -1694,6 +1798,7 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
                         callChatMessages = if (cur.activeCall?.callId == ev.ended.callId) emptyList() else cur.callChatMessages,
                         boardElements = if (cur.activeCall?.callId == ev.ended.callId) emptyList() else cur.boardElements,
                         kanbanCards = if (cur.activeCall?.callId == ev.ended.callId) emptyList() else cur.kanbanCards,
+                        activeKanbanDetails = if (cur.activeCall?.callId == ev.ended.callId) null else cur.activeKanbanDetails,
                         screenFrame = if (cur.activeCall?.callId == ev.ended.callId) null else cur.screenFrame,
                     )
                 }
@@ -1733,7 +1838,7 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
                         _state.update { it.copy(kanbanCards = cards) }
                     }
                 } else {
-                    _state.update { it.copy(kanbanCards = emptyList()) }
+                    _state.update { it.copy(kanbanCards = emptyList(), activeKanbanDetails = null) }
                 }
             }
             is ServerEvent.KanbanUpdated -> {

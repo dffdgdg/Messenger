@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -30,7 +31,9 @@ import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -74,6 +77,11 @@ fun CallScreen(
     onPokerVote: (String) -> Unit,
     onPokerReveal: () -> Unit,
     onSendCallChat: (String) -> Unit,
+    onOpenKanbanCard: (Long, Long) -> Unit,
+    onCloseKanbanCard: () -> Unit,
+    onMoveKanbanCard: (Long, Long, String) -> Unit,
+    onToggleKanbanChecklist: (Long, Long, Long, Boolean) -> Unit,
+    onAddKanbanComment: (Long, Long, String) -> Unit,
     onRequestImage: (String) -> Unit,
     onLeave: () -> Unit,
     onEndForAll: () -> Unit,
@@ -168,7 +176,11 @@ fun CallScreen(
                     )
                 }
                 is PresentationKind.Kanban -> {
-                    KanbanStage(cards = state.kanbanCards, users = state.users)
+                    KanbanStage(
+                        cards = state.kanbanCards,
+                        users = state.users,
+                        onOpenCard = onOpenKanbanCard,
+                    )
                 }
                 is PresentationKind.Other -> {
                     Text("Активность: ${kind.raw}", color = TextSecondary)
@@ -410,12 +422,110 @@ private fun PokerStage(
             }
         }
     }
+
+    state.activeKanbanDetails?.let { details ->
+        var commentDraft by remember(details.card.id) { mutableStateOf("") }
+        val card = details.card
+        val colOptions = listOf(
+            "todo" to "К вып.",
+            "in_progress" to "В работе",
+            "review" to "Проверка",
+            "done" to "Готово",
+        )
+        ModalBottomSheet(onDismissRequest = onCloseKanbanCard) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(card.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                if (card.description.isNotBlank()) {
+                    Text(card.description, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                }
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(colOptions, key = { it.first }) { (key, label) ->
+                        FilterChip(
+                            selected = card.column == key,
+                            onClick = { onMoveKanbanCard(card.departmentId, card.id, key) },
+                            label = { Text(label) },
+                        )
+                    }
+                }
+                if (details.checklist.isNotEmpty()) {
+                    Text("ЧЕКЛИСТ", style = MaterialTheme.typography.labelSmall, color = TextSecondary, fontWeight = FontWeight.Bold)
+                    LazyColumn(modifier = Modifier.heightIn(max = 150.dp)) {
+                        items(details.checklist.sortedBy { it.position }, key = { it.id }) { item ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        onToggleKanbanChecklist(card.departmentId, card.id, item.id, !item.isDone)
+                                    },
+                            ) {
+                                Checkbox(
+                                    checked = item.isDone,
+                                    onCheckedChange = {
+                                        onToggleKanbanChecklist(card.departmentId, card.id, item.id, it)
+                                    },
+                                )
+                                Text(item.text, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                }
+                Text("КОММЕНТАРИИ (${details.comments.size})", style = MaterialTheme.typography.labelSmall, color = TextSecondary, fontWeight = FontWeight.Bold)
+                LazyColumn(
+                    modifier = Modifier.heightIn(max = 160.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    items(details.comments, key = { it.id }) { c ->
+                        val author = c.authorId?.let { state.users[it]?.displayName() } ?: "Система"
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(SurfaceAlt)
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                        ) {
+                            Text(author, style = MaterialTheme.typography.labelSmall, color = BrandBlue)
+                            Text(c.body, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    OutlinedTextField(
+                        value = commentDraft,
+                        onValueChange = { commentDraft = it },
+                        placeholder = { Text("Комментарий…") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(
+                        onClick = {
+                            onAddKanbanComment(card.departmentId, card.id, commentDraft)
+                            commentDraft = ""
+                        },
+                        enabled = commentDraft.isNotBlank(),
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Отправить", tint = BrandBlue)
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
 private fun KanbanStage(
     cards: List<KanbanCardDto>,
     users: Map<Long, UserSummaryDto>,
+    onOpenCard: (Long, Long) -> Unit,
 ) {
     val columns = listOf(
         "todo" to "К выполнению",
@@ -461,6 +571,7 @@ private fun KanbanStage(
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(SurfaceAlt)
+                                    .clickable { onOpenCard(card.departmentId, card.id) }
                                     .padding(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(3.dp),
                             ) {

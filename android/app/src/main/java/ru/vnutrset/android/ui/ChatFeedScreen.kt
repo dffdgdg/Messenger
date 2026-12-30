@@ -161,6 +161,7 @@ fun ChatFeedScreen(
     onForwardMessage: (Long, Long) -> Unit,
     onCreatePoll: (String, List<String>, Boolean, Boolean) -> Unit,
     onVotePoll: (Long, PollDto, Long) -> Unit,
+    onClosePoll: (Long, Long) -> Unit,
     onRequestImage: (String) -> Unit,
     onAttachDocument: (Uri) -> Unit,
     onRemovePendingUpload: (String) -> Unit,
@@ -693,6 +694,18 @@ fun ChatFeedScreen(
                             replyTo = null
                             editingMsg = msg
                             draft = msg.content
+                            menuMsg = null
+                        },
+                    )
+                }
+                val canClosePoll = msg.poll != null && msg.poll.closesAt == null &&
+                    (isMine || state.currentUser?.roles?.isAdmin == true || chat?.myRole == "owner" || chat?.myRole == "admin")
+                if (canClosePoll && msg.poll != null) {
+                    ListItem(
+                        headlineContent = { Text("Закрыть опрос") },
+                        leadingContent = { Icon(Icons.Default.Poll, contentDescription = null) },
+                        modifier = Modifier.clickable {
+                            onClosePoll(msg.id, msg.poll.id)
                             menuMsg = null
                         },
                     )
@@ -1751,7 +1764,9 @@ private fun MessageBubble(
                             }
                         }
                         Text(
-                            text = "Голосов: ${poll.totalVotes}" + if (poll.isAnonymous) " · анонимный" else "",
+                            text = "Голосов: ${poll.totalVotes}" +
+                                (if (poll.isAnonymous) " · анонимный" else "") +
+                                (if (poll.closesAt != null) " · закрыт" else ""),
                             style = MaterialTheme.typography.labelSmall,
                             color = fgMuted,
                         )

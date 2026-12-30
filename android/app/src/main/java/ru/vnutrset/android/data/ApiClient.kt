@@ -206,6 +206,45 @@ class ApiClient(private val sessionStore: SessionStore) {
         AppJson.decodeFromString(authorizedText("GET", "/api/v1/departments/$departmentId/kanban", null))
     }
 
+    suspend fun getKanbanCardDetails(departmentId: Long, cardId: Long): KanbanCardDetailsDto =
+        withContext(Dispatchers.IO) {
+            AppJson.decodeFromString(
+                authorizedText("GET", "/api/v1/departments/$departmentId/kanban/$cardId/details", null),
+            )
+        }
+
+    suspend fun moveKanbanCard(departmentId: Long, cardId: Long, column: String, position: Int = 0): KanbanCardDto =
+        withContext(Dispatchers.IO) {
+            val payload = AppJson.encodeToString(MoveKanbanCardRequest(column = column, position = position))
+            AppJson.decodeFromString(
+                authorizedText("POST", "/api/v1/departments/$departmentId/kanban/$cardId/move", payload),
+            )
+        }
+
+    suspend fun toggleKanbanChecklist(departmentId: Long, cardId: Long, itemId: Long, isDone: Boolean): KanbanChecklistItemDto =
+        withContext(Dispatchers.IO) {
+            val payload = AppJson.encodeToString(UpdateChecklistItemRequest(isDone = isDone))
+            AppJson.decodeFromString(
+                authorizedText("PATCH", "/api/v1/departments/$departmentId/kanban/$cardId/checklist/$itemId", payload),
+            )
+        }
+
+    suspend fun addKanbanComment(departmentId: Long, cardId: Long, body: String): KanbanCommentDto =
+        withContext(Dispatchers.IO) {
+            val payload = AppJson.encodeToString(CreateKanbanCommentRequest(body = body.trim()))
+            AppJson.decodeFromString(
+                authorizedText("POST", "/api/v1/departments/$departmentId/kanban/$cardId/comments", payload),
+            )
+        }
+
+    suspend fun fetchMeta(): ApiMetaDto = withContext(Dispatchers.IO) {
+        val req = Request.Builder().url("$baseUrl/api/v1/meta").get().build()
+        http.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) throw apiError(resp, "Не удалось получить /api/v1/meta")
+            AppJson.decodeFromString(resp.body?.string().orEmpty())
+        }
+    }
+
     suspend fun createGroupChat(name: String, memberIds: List<Long>): ChatDto =
         withContext(Dispatchers.IO) {
             val payload = AppJson.encodeToString(
@@ -495,6 +534,10 @@ class ApiClient(private val sessionStore: SessionStore) {
         AppJson.decodeFromString(authorizedText("GET", "/api/v1/polls/$pollId", null))
     }
 
+    suspend fun closePoll(pollId: Long): PollDto = withContext(Dispatchers.IO) {
+        AppJson.decodeFromString(authorizedText("POST", "/api/v1/polls/$pollId/close", ""))
+    }
+
     suspend fun setMyStatus(statusType: String) = withContext(Dispatchers.IO) {
         val payload = AppJson.encodeToString(SetStatusRequest(statusType = statusType))
         authorizedText("POST", "/api/v1/users/me/status", payload)
@@ -699,6 +742,7 @@ class ApiClient(private val sessionStore: SessionStore) {
 
     companion object {
         private const val REFRESH_COOKIE_NAME = "messenger_refresh"
+        const val EXPECTED_PROTOCOL_VERSION = 1
 
         fun parsePresentation(obj: JsonObject): CallPresentationDto? {
             val presenterId = obj["presenter_id"]?.jsonPrimitive?.longOrNull ?: return null

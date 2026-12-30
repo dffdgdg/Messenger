@@ -310,6 +310,22 @@ fun ChatsScreen(
                     }
                 }
             }
+            state.protocolWarning?.let { warn ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(DangerRed.copy(alpha = 0.16f))
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = warn,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = DangerRed,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+            }
             if (tab != 2) {
                 OutlinedTextField(
                     value = query,

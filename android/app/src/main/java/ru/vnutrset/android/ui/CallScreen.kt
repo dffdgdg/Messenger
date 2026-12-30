@@ -441,7 +441,6 @@ fun CallScreen(
         }
     }
 }
-}
 @Composable
 private fun TimerStage(kind: PresentationKind.Timer, onToggle: () -> Unit) {
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -521,6 +520,7 @@ private fun PokerStage(
         }
     }
 
+}
 
 @Composable
 private fun KanbanStage(

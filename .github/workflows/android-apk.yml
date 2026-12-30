@@ -39,22 +39,15 @@ jobs:
           KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASS" ]; then
-            echo "$KEYSTORE_B64" | base64 --decode > "${RUNNER_TEMP}/release.jks"
+            printf '%s' "$KEYSTORE_B64" | tr -d '\r\n ' | base64 --decode > "${RUNNER_TEMP}/release.jks"
             echo "signed=true" >> "$GITHUB_OUTPUT"
             echo "ANDROID_KEYSTORE_PATH=${RUNNER_TEMP}/release.jks" >> "$GITHUB_ENV"
-            echo "ANDROID_KEYSTORE_PASSWORD=${KEYSTORE_PASS}" >> "$GITHUB_ENV"
-            echo "ANDROID_KEY_ALIAS=${KEY_ALIAS}" >> "$GITHUB_ENV"
-            echo "ANDROID_KEY_PASSWORD=${KEY_PASS}" >> "$GITHUB_ENV"
+            printf 'ANDROID_KEYSTORE_PASSWORD=%s\n' "${KEYSTORE_PASS%$'\r'}" >> "$GITHUB_ENV"
+            printf 'ANDROID_KEY_ALIAS=%s\n' "${KEY_ALIAS%$'\r'}" >> "$GITHUB_ENV"
+            printf 'ANDROID_KEY_PASSWORD=%s\n' "${KEY_PASS%$'\r'}" >> "$GITHUB_ENV"
           else
             echo "signed=false" >> "$GITHUB_OUTPUT"
           fi
-
-      - name: Cache Android debug keystore for consistent updates
-        if: ${{ steps.signing.outputs.signed != 'true' }}
-        uses: actions/cache@v4
-        with:
-          path: ~/.android/debug.keystore
-          key: vnutrset-debug-keystore-v1
 
       - name: Build Android APK
         working-directory: android

@@ -59,6 +59,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Poll
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -114,6 +115,7 @@ import kotlinx.coroutines.launch
 import ru.vnutrset.android.data.MessageDto
 import ru.vnutrset.android.data.MessageFileDto
 import ru.vnutrset.android.data.PollDto
+import ru.vnutrset.android.data.UpdateChatPermissionsRequest
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -148,6 +150,9 @@ fun ChatFeedScreen(
     onAddMember: (Long) -> Unit,
     onRemoveMember: (Long) -> Unit,
     onSetMemberRole: (Long, String) -> Unit,
+    onUpdateGroupSettings: (String, Boolean, UpdateChatPermissionsRequest) -> Unit,
+    onUploadChatAvatar: (Uri) -> Unit,
+    onDeleteChatAvatar: () -> Unit,
     onDeleteGroup: () -> Unit,
     onStartVoiceRecord: () -> Unit,
     onStopAndSendVoice: (Long?) -> Unit,
@@ -185,6 +190,7 @@ fun ChatFeedScreen(
     var forwardMsg by remember { mutableStateOf<MessageDto?>(null) }
     var createPollOpen by remember { mutableStateOf(false) }
     var membersSheetOpen by remember(chatId) { mutableStateOf(false) }
+    var groupSettingsOpen by remember { mutableStateOf(false) }
     var addMemberOpen by remember { mutableStateOf(false) }
     var confirmLeaveOpen by remember { mutableStateOf(false) }
     var confirmDeleteOpen by remember { mutableStateOf(false) }
@@ -192,6 +198,9 @@ fun ChatFeedScreen(
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) onAttachDocument(uri)
+    }
+    val groupAvatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) onUploadChatAvatar(uri)
     }
 
     LaunchedEffect(displayedMessages.size, searchResults == null) {
@@ -750,13 +759,21 @@ fun ChatFeedScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.padding(bottom = 12.dp),
                 ) {
-                    AvatarBadge(
-                        initials = title.take(2).uppercase(),
-                        avatarUrl = chat.avatarUrl,
-                        imageCache = state.imageCache,
-                        onRequestImage = onRequestImage,
-                        size = 56.dp,
-                    )
+                    Box(
+                        modifier = if (canManageOwner) {
+                            Modifier.clickable { groupAvatarPicker.launch(arrayOf("image/*")) }
+                        } else {
+                            Modifier
+                        },
+                    ) {
+                        AvatarBadge(
+                            initials = title.take(2).uppercase(),
+                            avatarUrl = chat.avatarUrl,
+                            imageCache = state.imageCache,
+                            onRequestImage = onRequestImage,
+                            size = 56.dp,
+                        )
+                    }
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
@@ -765,6 +782,33 @@ fun ChatFeedScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary,
                         )
+                        if (canManageOwner) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    text = "Сменить фото",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = BrandBlue,
+                                    modifier = Modifier
+                                        .clickable { groupAvatarPicker.launch(arrayOf("image/*")) }
+                                        .padding(top = 4.dp),
+                                )
+                                if (chat.avatarUrl != null) {
+                                    Text(
+                                        text = "Удалить",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = DangerRed,
+                                        modifier = Modifier
+                                            .clickable { onDeleteChatAvatar() }
+                                            .padding(top = 4.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (canManageOwner || chat.myRole == "admin") {
+                        IconButton(onClick = { groupSettingsOpen = true }) {
+                            Icon(Icons.Default.Settings, contentDescription = "Настройки группы")
+                        }
                     }
                 }
                 Row(
@@ -938,6 +982,73 @@ fun ChatFeedScreen(
             },
             dismissButton = {
                 TextButton(onClick = { confirmLeaveOpen = false }) { Text("Отмена") }
+            },
+        )
+    }
+
+    if (groupSettingsOpen && chat != null) {
+        var nameDraft by remember(chat.id, chat.name) { mutableStateOf(chat.name.orEmpty()) }
+        var allowSend by remember(chat.id, chat.permissions) { mutableStateOf(chat.permissions.allowMembersSend) }
+        var allowPoll by remember(chat.id, chat.permissions) { mutableStateOf(chat.permissions.allowMembersPoll) }
+        var allowPin by remember(chat.id, chat.permissions) { mutableStateOf(chat.permissions.allowMembersPin) }
+        var allowAdd by remember(chat.id, chat.permissions) { mutableStateOf(chat.permissions.allowMembersAdd) }
+        var showHistory by remember(chat.id, chat.showHistoryForNewMembers) { mutableStateOf(chat.showHistoryForNewMembers) }
+        AlertDialog(
+            onDismissRequest = { groupSettingsOpen = false },
+            title = { Text("Настройки группы") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    OutlinedTextField(
+                        value = nameDraft,
+                        onValueChange = { nameDraft = it },
+                        label = { Text("Название") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = allowSend, onCheckedChange = { allowSend = it })
+                        Text("Участники могут писать")
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = allowPoll, onCheckedChange = { allowPoll = it })
+                        Text("Могут создавать опросы")
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = allowPin, onCheckedChange = { allowPin = it })
+                        Text("Могут закреплять сообщения")
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = allowAdd, onCheckedChange = { allowAdd = it })
+                        Text("Могут добавлять участников")
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = showHistory, onCheckedChange = { showHistory = it })
+                        Text("История для новых участников")
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onUpdateGroupSettings(
+                            nameDraft,
+                            showHistory,
+                            UpdateChatPermissionsRequest(
+                                allowMembersSend = allowSend,
+                                allowMembersPoll = allowPoll,
+                                allowMembersPin = allowPin,
+                                allowMembersAdd = allowAdd,
+                            ),
+                        )
+                        groupSettingsOpen = false
+                    },
+                    enabled = nameDraft.isNotBlank(),
+                ) {
+                    Text("Сохранить")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { groupSettingsOpen = false }) { Text("Отмена") }
             },
         )
     }

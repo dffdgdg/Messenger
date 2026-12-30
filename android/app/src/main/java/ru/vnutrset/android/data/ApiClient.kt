@@ -224,6 +224,55 @@ class ApiClient(private val sessionStore: SessionStore) {
         authorizedText("DELETE", "/api/v1/chats/$chatId", null)
     }
 
+    suspend fun updateChat(
+        chatId: Long,
+        name: String? = null,
+        showHistoryForNewMembers: Boolean? = null,
+        permissions: UpdateChatPermissionsRequest? = null,
+    ): ChatDto = withContext(Dispatchers.IO) {
+        val payload = AppJson.encodeToString(
+            UpdateChatRequest(
+                name = name?.trim()?.takeIf { it.isNotEmpty() },
+                showHistoryForNewMembers = showHistoryForNewMembers,
+                permissions = permissions,
+            ),
+        )
+        val raw = authorizedText("PATCH", "/api/v1/chats/$chatId", payload)
+        AppJson.decodeFromString(raw)
+    }
+
+    suspend fun uploadMyAvatar(fileName: String, contentType: String, bytes: ByteArray): AvatarUpdatedResponse =
+        withContext(Dispatchers.IO) {
+            val body = MultipartBody.Builder()
+                .setType(MultipartBody.FORM)
+                .addFormDataPart("file", fileName, bytes.toRequestBody(contentType.toMediaType()))
+                .build()
+            val raw = authorizedMultipart("PUT", "/api/v1/users/me/avatar", body)
+            AppJson.decodeFromString(raw)
+        }
+
+    suspend fun deleteMyAvatar() = withContext(Dispatchers.IO) {
+        authorizedText("DELETE", "/api/v1/users/me/avatar", null)
+    }
+
+    suspend fun uploadChatAvatar(
+        chatId: Long,
+        fileName: String,
+        contentType: String,
+        bytes: ByteArray,
+    ): AvatarUpdatedResponse = withContext(Dispatchers.IO) {
+        val body = MultipartBody.Builder()
+            .setType(MultipartBody.FORM)
+            .addFormDataPart("file", fileName, bytes.toRequestBody(contentType.toMediaType()))
+            .build()
+        val raw = authorizedMultipart("PUT", "/api/v1/chats/$chatId/avatar", body)
+        AppJson.decodeFromString(raw)
+    }
+
+    suspend fun deleteChatAvatar(chatId: Long) = withContext(Dispatchers.IO) {
+        authorizedText("DELETE", "/api/v1/chats/$chatId/avatar", null)
+    }
+
     suspend fun uploadFile(
         chatId: Long,
         fileName: String,

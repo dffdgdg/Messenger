@@ -116,6 +116,11 @@ class MainActivity : ComponentActivity() {
                                     onAddMember = { uid -> vm.addChatMember(cid, uid) },
                                     onRemoveMember = { uid -> vm.removeChatMember(cid, uid) },
                                     onSetMemberRole = { uid, role -> vm.setChatMemberRole(cid, uid, role) },
+                                    onUpdateGroupSettings = { name, showHistory, perms ->
+                                        vm.updateGroupChat(cid, name, showHistory, perms)
+                                    },
+                                    onUploadChatAvatar = { uri -> vm.uploadChatAvatar(cid, uri) },
+                                    onDeleteChatAvatar = { vm.deleteChatAvatar(cid) },
                                     onDeleteGroup = { vm.deleteGroupChat(cid) },
                                     onStartVoiceRecord = vm::startVoiceRecording,
                                     onStopAndSendVoice = { replyId -> vm.stopAndSendVoice(cid, replyId) },
@@ -136,6 +141,8 @@ class MainActivity : ComponentActivity() {
                                     onCheckUpdates = { vm.checkForUpdates(silent = false) },
                                     onInstallUpdate = vm::installAvailableUpdate,
                                     onRequestImage = vm::ensureImageLoaded,
+                                    onUploadMyAvatar = vm::uploadMyAvatar,
+                                    onDeleteMyAvatar = vm::deleteMyAvatar,
                                     onLogout = vm::logout,
                                 )
                             }

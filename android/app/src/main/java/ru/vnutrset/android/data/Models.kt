@@ -229,11 +229,32 @@ data class SetChatMemberRoleRequest(
 )
 
 @Serializable
+data class AvatarUpdatedResponse(
+    @SerialName("avatar_url") val avatarUrl: String? = null,
+)
+
+@Serializable
+data class UpdateChatPermissionsRequest(
+    @SerialName("allow_members_send") val allowMembersSend: Boolean? = null,
+    @SerialName("allow_members_poll") val allowMembersPoll: Boolean? = null,
+    @SerialName("allow_members_pin") val allowMembersPin: Boolean? = null,
+    @SerialName("allow_members_add") val allowMembersAdd: Boolean? = null,
+)
+
+@Serializable
+data class UpdateChatRequest(
+    val name: String? = null,
+    @SerialName("show_history_for_new_members") val showHistoryForNewMembers: Boolean? = null,
+    val permissions: UpdateChatPermissionsRequest? = null,
+)
+
+@Serializable
 data class ChatDto(
     val id: Long,
     @SerialName("chat_type") val chatType: String = "direct",
     val name: String? = null,
     @SerialName("avatar_url") val avatarUrl: String? = null,
+    @SerialName("show_history_for_new_members") val showHistoryForNewMembers: Boolean = true,
     @SerialName("last_message") val lastMessage: MessagePreviewDto? = null,
     @SerialName("unread_count") val unreadCount: Long = 0,
     @SerialName("notifications_enabled") val notificationsEnabled: Boolean = true,

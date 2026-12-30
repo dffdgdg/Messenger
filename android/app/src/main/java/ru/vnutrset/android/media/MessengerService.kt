@@ -11,6 +11,7 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
+import androidx.core.app.RemoteInput
 import ru.vnutrset.android.MainActivity
 
 /**
@@ -64,9 +65,18 @@ class MessengerService : Service() {
         const val CHANNEL_STATUS = "vnutrset_status"
         const val CHANNEL_MESSAGES = "vnutrset_messages"
         const val CHANNEL_CALLS = "vnutrset_calls"
+        const val KEY_QUICK_REPLY = "vnutrset_quick_reply"
+        const val EXTRA_CHAT_ID = "chat_id"
+        private const val GROUP_MESSAGES = "vnutrset_messages_group"
         private const val FG_NOTIF_ID = 1001
+        private const val SUMMARY_NOTIF_ID = 2999
         private const val EXTRA_STATUS = "status"
         private const val EXTRA_IN_CALL = "in_call"
+
+        private val recentByChat = linkedMapOf<Long, Pair<String, MutableList<String>>>()
+
+        @Volatile
+        var onQuickReply: ((Long, String) -> Unit)? = null
 
         fun ensureChannels(context: Context) {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -94,21 +104,113 @@ class MessengerService : Service() {
 
         fun notifyMessage(context: Context, chatId: Long, title: String, body: String) {
             ensureChannels(context)
+            val lines = synchronized(recentByChat) {
+                val entry = recentByChat.getOrPut(chatId) { title to mutableListOf() }
+                val updatedList = entry.second
+                updatedList.add(body)
+                while (updatedList.size > 6) updatedList.removeAt(0)
+                recentByChat[chatId] = title to updatedList
+                updatedList.toList()
+            }
             val open = PendingIntent.getActivity(
                 context,
                 chatId.toInt(),
-                Intent(context, MainActivity::class.java).putExtra("chat_id", chatId),
+                Intent(context, MainActivity::class.java).putExtra(EXTRA_CHAT_ID, chatId),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
+            val replyFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+            } else {
+                PendingIntent.FLAG_UPDATE_CURRENT
+            }
+            val replyPending = PendingIntent.getBroadcast(
+                context,
+                5000 + (chatId % 500).toInt(),
+                Intent(context, NotificationReplyReceiver::class.java).putExtra(EXTRA_CHAT_ID, chatId),
+                replyFlags,
+            )
+            val remoteInput = RemoteInput.Builder(KEY_QUICK_REPLY)
+                .setLabel("Ответить…")
+                .build()
+            val replyAction = NotificationCompat.Action.Builder(
+                android.R.drawable.ic_menu_send,
+                "Ответить",
+                replyPending,
+            )
+                .addRemoteInput(remoteInput)
+                .setAllowGeneratedReplies(false)
+                .build()
+
+            val inbox = NotificationCompat.InboxStyle().setBigContentTitle(title)
+            lines.forEach { inbox.addLine(it) }
             val notif = NotificationCompat.Builder(context, CHANNEL_MESSAGES)
                 .setSmallIcon(android.R.drawable.stat_notify_chat)
                 .setContentTitle(title)
                 .setContentText(body)
+                .setStyle(inbox)
+                .setGroup(GROUP_MESSAGES)
+                .setNumber(lines.size)
                 .setAutoCancel(true)
                 .setContentIntent(open)
+                .addAction(replyAction)
                 .build()
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             nm.notify(2000 + (chatId % 500).toInt(), notif)
+            updateMessagesSummary(context, nm)
+        }
+
+        fun clearChatNotifications(context: Context, chatId: Long) {
+            synchronized(recentByChat) {
+                recentByChat.remove(chatId)
+            }
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.cancel(2000 + (chatId % 500).toInt())
+            updateMessagesSummary(context, nm)
+        }
+
+        fun clearAllMessageNotifications(context: Context) {
+            val ids = synchronized(recentByChat) {
+                val keys = recentByChat.keys.toList()
+                recentByChat.clear()
+                keys
+            }
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            ids.forEach { nm.cancel(2000 + (it % 500).toInt()) }
+            nm.cancel(SUMMARY_NOTIF_ID)
+        }
+
+        private fun updateMessagesSummary(context: Context, nm: NotificationManager) {
+            val snapshot = synchronized(recentByChat) {
+                recentByChat.entries.map { (cid, pair) -> cid to (pair.first to pair.second.size) }
+            }
+            if (snapshot.size <= 1) {
+                nm.cancel(SUMMARY_NOTIF_ID)
+                return
+            }
+            val total = snapshot.sumOf { it.second.second }
+            val style = NotificationCompat.InboxStyle()
+                .setBigContentTitle("ВнутрьСеть · $total сообщений")
+            for ((_, info) in snapshot.takeLast(6)) {
+                style.addLine("${info.first} (${info.second})")
+            }
+            val open = PendingIntent.getActivity(
+                context,
+                998,
+                Intent(context, MainActivity::class.java),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            val summary = NotificationCompat.Builder(context, CHANNEL_MESSAGES)
+                .setSmallIcon(android.R.drawable.stat_notify_chat)
+                .setContentTitle("ВнутрьСеть")
+                .setContentText("Новых сообщений: $total (чатов: ${snapshot.size})")
+                .setStyle(style)
+                .setGroup(GROUP_MESSAGES)
+                .setGroupSummary(true)
+                .setOnlyAlertOnce(true)
+                .setAutoCancel(true)
+                .setContentIntent(open)
+                .build()
+            nm.notify(SUMMARY_NOTIF_ID, summary)
         }
 
         fun notifyIncomingCall(context: Context, callTitle: String) {

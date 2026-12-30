@@ -40,6 +40,7 @@ import ru.vnutrset.android.data.PresentationKind
 import ru.vnutrset.android.data.RealtimeWsClient
 import ru.vnutrset.android.data.ServerEvent
 import ru.vnutrset.android.data.SessionStore
+import ru.vnutrset.android.data.UpdateChatPermissionsRequest
 import ru.vnutrset.android.data.UserSummaryDto
 import ru.vnutrset.android.media.CallAudioEngine
 import ru.vnutrset.android.media.MessengerService
@@ -133,6 +134,9 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
             voicePlayer.state.collect { vp ->
                 _state.update { it.copy(voicePlay = vp) }
             }
+        }
+        MessengerService.onQuickReply = { chatId, text ->
+            sendMessage(chatId, text)
         }
         tryRestoreSession()
         checkForUpdates(silent = true)
@@ -261,6 +265,7 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
 
     fun openChat(chatId: Long) {
         _state.update { it.copy(selectedChatId = chatId, activeCallChat = null) }
+        MessengerService.clearChatNotifications(getApplication(), chatId)
         val chatType = _state.value.chats.find { it.id == chatId }?.chatType
         if (chatType != null && chatType != "direct") {
             loadChatMembers(chatId)
@@ -557,6 +562,141 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 .onFailure { err ->
                     _state.update { it.copy(error = err.message ?: "Не удалось удалить группу") }
+                }
+        }
+    }
+
+    fun updateGroupChat(
+        chatId: Long,
+        name: String,
+        showHistory: Boolean,
+        permissions: UpdateChatPermissionsRequest,
+    ) {
+        viewModelScope.launch {
+            runCatching { api.updateChat(chatId, name, showHistory, permissions) }
+                .onSuccess { updated ->
+                    _state.update { st ->
+                        st.copy(
+                            chats = st.chats.map { if (it.id == updated.id) updated else it },
+                            error = "Настройки группы сохранены",
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(error = err.message ?: "Не удалось обновить группу") }
+                }
+        }
+    }
+
+    private suspend fun readImageUri(uri: Uri): Triple<String, String, ByteArray> =
+        withContext(Dispatchers.IO) {
+            val cr = getApplication<Application>().contentResolver
+            var displayName = "avatar.jpg"
+            cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    c.getString(0)?.takeIf { it.isNotBlank() }?.let { displayName = it }
+                }
+            }
+            val mime = cr.getType(uri) ?: "image/jpeg"
+            val bytes = cr.openInputStream(uri)?.use { it.readBytes() }
+                ?: error("Не удалось прочитать изображение")
+            Triple(displayName, mime, bytes)
+        }
+
+    fun uploadMyAvatar(uri: Uri) {
+        viewModelScope.launch {
+            runCatching {
+                val (name, mime, bytes) = readImageUri(uri)
+                val resp = api.uploadMyAvatar(name, mime, bytes)
+                resp.avatarUrl to BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            }.onSuccess { (url, bmp) ->
+                if (url != null) {
+                    inFlightOrFailedImages.remove(url)
+                    _state.update { st ->
+                        val me = st.currentUser?.copy(avatarUrl = url)
+                        val nextUsers = if (me != null) st.users + (me.id to me) else st.users
+                        val nextCache = if (bmp != null) st.imageCache + (url to bmp) else st.imageCache - url
+                        st.copy(
+                            currentUser = me,
+                            users = nextUsers,
+                            imageCache = nextCache,
+                            error = "Аватар обновлён",
+                        )
+                    }
+                    if (bmp == null) ensureImageLoaded(url)
+                }
+            }.onFailure { err ->
+                _state.update { it.copy(error = err.message ?: "Не удалось загрузить аватар") }
+            }
+        }
+    }
+
+    fun deleteMyAvatar() {
+        viewModelScope.launch {
+            val prevUrl = _state.value.currentUser?.avatarUrl
+            runCatching { api.deleteMyAvatar() }
+                .onSuccess {
+                    if (prevUrl != null) inFlightOrFailedImages.remove(prevUrl)
+                    _state.update { st ->
+                        val me = st.currentUser?.copy(avatarUrl = null)
+                        val nextUsers = if (me != null) st.users + (me.id to me) else st.users
+                        val nextCache = if (prevUrl != null) st.imageCache - prevUrl else st.imageCache
+                        st.copy(
+                            currentUser = me,
+                            users = nextUsers,
+                            imageCache = nextCache,
+                            error = "Аватар удалён",
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(error = err.message ?: "Не удалось удалить аватар") }
+                }
+        }
+    }
+
+    fun uploadChatAvatar(chatId: Long, uri: Uri) {
+        viewModelScope.launch {
+            runCatching {
+                val (name, mime, bytes) = readImageUri(uri)
+                val resp = api.uploadChatAvatar(chatId, name, mime, bytes)
+                resp.avatarUrl to BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            }.onSuccess { (url, bmp) ->
+                if (url != null) {
+                    inFlightOrFailedImages.remove(url)
+                    _state.update { st ->
+                        val nextCache = if (bmp != null) st.imageCache + (url to bmp) else st.imageCache - url
+                        st.copy(
+                            chats = st.chats.map { if (it.id == chatId) it.copy(avatarUrl = url) else it },
+                            imageCache = nextCache,
+                            error = "Аватар группы обновлён",
+                        )
+                    }
+                    if (bmp == null) ensureImageLoaded(url)
+                }
+            }.onFailure { err ->
+                _state.update { it.copy(error = err.message ?: "Не удалось загрузить аватар группы") }
+            }
+        }
+    }
+
+    fun deleteChatAvatar(chatId: Long) {
+        viewModelScope.launch {
+            val prevUrl = _state.value.chats.find { it.id == chatId }?.avatarUrl
+            runCatching { api.deleteChatAvatar(chatId) }
+                .onSuccess {
+                    if (prevUrl != null) inFlightOrFailedImages.remove(prevUrl)
+                    _state.update { st ->
+                        val nextCache = if (prevUrl != null) st.imageCache - prevUrl else st.imageCache
+                        st.copy(
+                            chats = st.chats.map { if (it.id == chatId) it.copy(avatarUrl = null) else it },
+                            imageCache = nextCache,
+                            error = "Аватар группы удалён",
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(error = err.message ?: "Не удалось удалить аватар группы") }
                 }
         }
     }
@@ -929,6 +1069,7 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
         screenReceiver.stop()
         wsClient.stop()
         inFlightOrFailedImages.clear()
+        MessengerService.clearAllMessageNotifications(getApplication())
         MessengerService.stop(getApplication())
         viewModelScope.launch {
             api.logout()
@@ -1174,6 +1315,7 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        MessengerService.onQuickReply = null
         stopRingtone()
         cancelVoiceRecording()
         voicePlayer.stop()

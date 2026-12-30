@@ -1,6 +1,9 @@
 package ru.vnutrset.android.ui
 
 import android.graphics.Bitmap
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -42,6 +45,7 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -98,12 +102,17 @@ fun ChatsScreen(
     onCheckUpdates: () -> Unit,
     onInstallUpdate: () -> Unit,
     onRequestImage: (String) -> Unit,
+    onUploadMyAvatar: (Uri) -> Unit,
+    onDeleteMyAvatar: () -> Unit,
     onLogout: () -> Unit,
 ) {
     var tab by remember { mutableIntStateOf(0) }
     var query by remember { mutableStateOf("") }
     var statusDialogOpen by remember { mutableStateOf(false) }
     var createGroupOpen by remember { mutableStateOf(false) }
+    val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) onUploadMyAvatar(uri)
+    }
 
     val filteredChats = remember(state.chats, state.users, query) {
         val q = query.trim().lowercase()
@@ -129,25 +138,41 @@ fun ChatsScreen(
         topBar = {
             TopAppBar(
                 title = {
-                    Column {
-                        Text(
-                            when (tab) {
-                                0 -> "Чаты"
-                                1 -> "Контакты"
-                                else -> "Звонки"
-                            },
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Text(
-                            text = if (state.wsConnected) {
-                                "${statusLabel(state.currentUser?.statusType ?: "online")} · v${BuildConfig.VERSION_NAME}"
-                            } else {
-                                "Подключение… · v${BuildConfig.VERSION_NAME}"
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (state.wsConnected) statusColor(state.currentUser?.statusType ?: "online") else TextSecondary,
-                            modifier = Modifier.clickable { statusDialogOpen = true },
-                        )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.clickable { statusDialogOpen = true },
+                    ) {
+                        val me = state.currentUser
+                        if (me != null) {
+                            AvatarBadge(
+                                initials = me.initials(),
+                                online = state.wsConnected,
+                                avatarUrl = me.avatarUrl,
+                                imageCache = state.imageCache,
+                                onRequestImage = onRequestImage,
+                                size = 34.dp,
+                            )
+                            Spacer(Modifier.width(10.dp))
+                        }
+                        Column {
+                            Text(
+                                when (tab) {
+                                    0 -> "Чаты"
+                                    1 -> "Контакты"
+                                    else -> "Звонки"
+                                },
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                text = if (state.wsConnected) {
+                                    "${statusLabel(state.currentUser?.statusType ?: "online")} · v${BuildConfig.VERSION_NAME}"
+                                } else {
+                                    "Подключение… · v${BuildConfig.VERSION_NAME}"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (state.wsConnected) statusColor(state.currentUser?.statusType ?: "online") else TextSecondary,
+                            )
+                        }
                     }
                 },
                 actions = {
@@ -368,28 +393,60 @@ fun ChatsScreen(
     }
 
     if (statusDialogOpen) {
+        val me = state.currentUser
         val options = listOf("online", "away", "busy", "do_not_disturb")
         AlertDialog(
             onDismissRequest = { statusDialogOpen = false },
-            title = { Text("Мой статус") },
+            title = { Text("Профиль и статус") },
             text = {
-                Column {
-                    for (code in options) {
-                        ListItem(
-                            headlineContent = { Text(statusLabel(code)) },
-                            leadingContent = {
-                                Box(
-                                    modifier = Modifier
-                                        .size(12.dp)
-                                        .clip(CircleShape)
-                                        .background(statusColor(code)),
-                                )
-                            },
-                            modifier = Modifier.clickable {
-                                onSetStatus(code)
-                                statusDialogOpen = false
-                            },
-                        )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (me != null) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            AvatarBadge(
+                                initials = me.initials(),
+                                online = state.wsConnected,
+                                avatarUrl = me.avatarUrl,
+                                imageCache = state.imageCache,
+                                onRequestImage = onRequestImage,
+                                size = 56.dp,
+                            )
+                            Column {
+                                Text(me.displayName(), fontWeight = FontWeight.Bold)
+                                Text("@${me.username}", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = { avatarPicker.launch(arrayOf("image/*")) }) {
+                                Text("Сменить фото")
+                            }
+                            if (me.avatarUrl != null) {
+                                TextButton(onClick = onDeleteMyAvatar) {
+                                    Text("Удалить", color = DangerRed)
+                                }
+                            }
+                        }
+                    }
+                    Column {
+                        for (code in options) {
+                            ListItem(
+                                headlineContent = { Text(statusLabel(code)) },
+                                leadingContent = {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(12.dp)
+                                            .clip(CircleShape)
+                                            .background(statusColor(code)),
+                                    )
+                                },
+                                modifier = Modifier.clickable {
+                                    onSetStatus(code)
+                                    statusDialogOpen = false
+                                },
+                            )
+                        }
                     }
                 }
             },

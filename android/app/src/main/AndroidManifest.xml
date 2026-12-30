@@ -38,6 +38,10 @@
             android:exported="false"
             android:foregroundServiceType="dataSync|microphone" />
 
+        <receiver
+            android:name=".media.NotificationReplyReceiver"
+            android:exported="false" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

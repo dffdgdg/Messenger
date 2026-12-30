@@ -31,6 +31,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Forward
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AttachFile
@@ -42,8 +43,12 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Poll
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -101,6 +106,8 @@ fun ChatFeedScreen(
     onClearSearch: () -> Unit,
     onToggleReaction: (Long, String) -> Unit,
     onTogglePin: (Long, Boolean) -> Unit,
+    onForwardMessage: (Long, Long) -> Unit,
+    onCreatePoll: (String, List<String>, Boolean, Boolean) -> Unit,
     onVotePoll: (Long, PollDto, Long) -> Unit,
     onRequestImage: (String) -> Unit,
     onAttachDocument: (Uri) -> Unit,
@@ -137,6 +144,8 @@ fun ChatFeedScreen(
     var searchOpen by remember(chatId) { mutableStateOf(false) }
     var searchQuery by remember(chatId) { mutableStateOf("") }
     var pinnedIdx by remember(chatId) { mutableStateOf(0) }
+    var forwardMsg by remember { mutableStateOf<MessageDto?>(null) }
+    var createPollOpen by remember { mutableStateOf(false) }
     val pinnedList = state.pinnedByChat[chatId].orEmpty()
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -170,6 +179,11 @@ fun ChatFeedScreen(
                     }
                 },
                 actions = {
+                    if (chat?.chatType != "direct") {
+                        IconButton(onClick = { createPollOpen = true }) {
+                            Icon(Icons.Default.Poll, contentDescription = "Создать опрос")
+                        }
+                    }
                     IconButton(
                         onClick = {
                             if (searchOpen) {
@@ -518,6 +532,14 @@ fun ChatFeedScreen(
                         menuMsg = null
                     },
                 )
+                ListItem(
+                    headlineContent = { Text("Переслать") },
+                    leadingContent = { Icon(Icons.AutoMirrored.Filled.Forward, contentDescription = null) },
+                    modifier = Modifier.clickable {
+                        forwardMsg = msg
+                        menuMsg = null
+                    },
+                )
                 if (!msg.content.isNullOrBlank()) {
                     ListItem(
                         headlineContent = { Text("Копировать текст") },
@@ -552,6 +574,82 @@ fun ChatFeedScreen(
                 }
             }
         }
+    }
+
+    forwardMsg?.let { fm ->
+        AlertDialog(
+            onDismissRequest = { forwardMsg = null },
+            title = { Text("Переслать в чат") },
+            text = {
+                LazyColumn(modifier = Modifier.heightIn(max = 260.dp)) {
+                    items(state.chats, key = { it.id }) { target ->
+                        ListItem(
+                            headlineContent = { Text(target.title(state.users)) },
+                            modifier = Modifier.clickable {
+                                onForwardMessage(target.id, fm.id)
+                                forwardMsg = null
+                            },
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { forwardMsg = null }) { Text("Отмена") }
+            },
+        )
+    }
+
+    if (createPollOpen) {
+        var question by remember { mutableStateOf("") }
+        var optsText by remember { mutableStateOf("") }
+        var isAnon by remember { mutableStateOf(false) }
+        var allowMulti by remember { mutableStateOf(false) }
+        val optsList = optsText.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        AlertDialog(
+            onDismissRequest = { createPollOpen = false },
+            title = { Text("Новый опрос") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = question,
+                        onValueChange = { question = it },
+                        label = { Text("Вопрос") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = optsText,
+                        onValueChange = { optsText = it },
+                        label = { Text("Варианты (по одному на строку)") },
+                        minLines = 3,
+                        maxLines = 6,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = isAnon, onCheckedChange = { isAnon = it })
+                        Text("Анонимный")
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = allowMulti, onCheckedChange = { allowMulti = it })
+                        Text("Несколько ответов")
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onCreatePoll(question, optsList, isAnon, allowMulti)
+                        createPollOpen = false
+                    },
+                    enabled = question.isNotBlank() && optsList.size >= 2,
+                ) {
+                    Text("Создать")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { createPollOpen = false }) { Text("Отмена") }
+            },
+        )
     }
 
     lightboxBmp?.let { bmp ->

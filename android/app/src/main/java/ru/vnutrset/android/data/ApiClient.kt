@@ -143,6 +143,7 @@ class ApiClient(private val sessionStore: SessionStore) {
         content: String,
         replyToId: Long? = null,
         uploadTokens: List<String> = emptyList(),
+        forwardedFromId: Long? = null,
     ): MessageDto = withContext(Dispatchers.IO) {
         val text = content.trim().takeIf { it.isNotEmpty() }
         val payload = AppJson.encodeToString(
@@ -150,11 +151,43 @@ class ApiClient(private val sessionStore: SessionStore) {
                 clientNonce = UUID.randomUUID().toString(),
                 content = text,
                 replyToMessageId = replyToId,
+                forwardedFromId = forwardedFromId,
                 uploadTokens = uploadTokens,
             ),
         )
         val raw = authorizedText("POST", "/api/v1/chats/$chatId/messages", payload)
         AppJson.decodeFromString(raw)
+    }
+
+    suspend fun createGroupChat(name: String, memberIds: List<Long>): ChatDto =
+        withContext(Dispatchers.IO) {
+            val payload = AppJson.encodeToString(
+                CreateChatRequest(
+                    chatType = "group",
+                    name = name.trim(),
+                    memberIds = memberIds,
+                ),
+            )
+            val raw = authorizedText("POST", "/api/v1/chats", payload)
+            AppJson.decodeFromString(raw)
+        }
+
+    suspend fun createPoll(
+        chatId: Long,
+        question: String,
+        options: List<String>,
+        isAnonymous: Boolean,
+        allowsMultiple: Boolean,
+    ) = withContext(Dispatchers.IO) {
+        val payload = AppJson.encodeToString(
+            CreatePollRequest(
+                question = question.trim(),
+                options = options.map { it.trim() }.filter { it.isNotEmpty() },
+                isAnonymous = isAnonymous,
+                allowsMultipleAnswers = allowsMultiple,
+            ),
+        )
+        authorizedText("POST", "/api/v1/chats/$chatId/polls", payload)
     }
 
     suspend fun createDirectChat(peerUserId: Long): ChatDto = withContext(Dispatchers.IO) {

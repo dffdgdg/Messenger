@@ -22,6 +22,7 @@ import androidx.compose.material.icons.automirrored.filled.CallMissed
 import androidx.compose.material.icons.automirrored.filled.CallReceived
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.People
@@ -29,7 +30,9 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
@@ -80,6 +83,7 @@ fun ChatsScreen(
     state: UiState,
     onOpenChat: (Long) -> Unit,
     onOpenDirectUser: (Long) -> Unit,
+    onCreateGroup: (String, List<Long>) -> Unit,
     onCallChat: (Long) -> Unit,
     onGlobalSearch: (String) -> Unit,
     onSetStatus: (String) -> Unit,
@@ -91,6 +95,7 @@ fun ChatsScreen(
     var tab by remember { mutableIntStateOf(0) }
     var query by remember { mutableStateOf("") }
     var statusDialogOpen by remember { mutableStateOf(false) }
+    var createGroupOpen by remember { mutableStateOf(false) }
 
     val filteredChats = remember(state.chats, state.users, query) {
         val q = query.trim().lowercase()
@@ -174,6 +179,17 @@ fun ChatsScreen(
                     icon = { Icon(Icons.Default.Call, contentDescription = null) },
                     label = { Text("Звонки") },
                 )
+            }
+        },
+        floatingActionButton = {
+            if (tab == 0) {
+                FloatingActionButton(
+                    onClick = { createGroupOpen = true },
+                    containerColor = BrandBlue,
+                    contentColor = Color.White,
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = "Создать группу")
+                }
             }
         },
     ) { padding ->
@@ -265,6 +281,72 @@ fun ChatsScreen(
                 }
             }
         }
+    }
+
+    if (createGroupOpen) {
+        var groupName by remember { mutableStateOf("") }
+        var selectedIds by remember { mutableStateOf(setOf<Long>()) }
+        val candidates = remember(state.users, state.currentUser) {
+            state.users.values
+                .filter { !it.isBanned && it.id != state.currentUser?.id }
+                .sortedBy { it.displayName() }
+        }
+        AlertDialog(
+            onDismissRequest = { createGroupOpen = false },
+            title = { Text("Новая группа") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = groupName,
+                        onValueChange = { groupName = it },
+                        label = { Text("Название группы") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text(
+                        text = "Участники (${selectedIds.size})",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextSecondary,
+                    )
+                    LazyColumn(modifier = Modifier.size(width = 320.dp, height = 210.dp)) {
+                        items(candidates, key = { it.id }) { u ->
+                            val checked = selectedIds.contains(u.id)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        selectedIds = if (checked) selectedIds - u.id else selectedIds + u.id
+                                    }
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Checkbox(
+                                    checked = checked,
+                                    onCheckedChange = {
+                                        selectedIds = if (checked) selectedIds - u.id else selectedIds + u.id
+                                    },
+                                )
+                                Text(u.displayName(), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onCreateGroup(groupName, selectedIds.toList())
+                        createGroupOpen = false
+                    },
+                    enabled = groupName.isNotBlank() && selectedIds.isNotEmpty(),
+                ) {
+                    Text("Создать")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { createGroupOpen = false }) { Text("Отмена") }
+            },
+        )
     }
 
     if (statusDialogOpen) {

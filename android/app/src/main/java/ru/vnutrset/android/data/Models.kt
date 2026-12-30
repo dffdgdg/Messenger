@@ -172,10 +172,20 @@ data class MessagePageDto(
 )
 
 @Serializable
+data class CreatePollRequest(
+    val question: String,
+    val options: List<String>,
+    @SerialName("is_anonymous") val isAnonymous: Boolean = false,
+    @SerialName("allows_multiple_answers") val allowsMultipleAnswers: Boolean = false,
+    @SerialName("closes_at") val closesAt: String? = null,
+)
+
+@Serializable
 data class SendMessageRequest(
     @SerialName("client_nonce") val clientNonce: String,
     val content: String? = null,
     @SerialName("reply_to_message_id") val replyToMessageId: Long? = null,
+    @SerialName("forwarded_from_id") val forwardedFromId: Long? = null,
     @SerialName("is_silent") val isSilent: Boolean = false,
     @SerialName("upload_tokens") val uploadTokens: List<String> = emptyList(),
 )

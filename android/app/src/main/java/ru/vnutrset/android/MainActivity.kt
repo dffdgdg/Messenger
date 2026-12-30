@@ -101,6 +101,8 @@ class MainActivity : ComponentActivity() {
                                     onClearSearch = { vm.clearChatSearch(cid) },
                                     onToggleReaction = { mid, emoji -> vm.toggleReaction(cid, mid, emoji) },
                                     onTogglePin = { mid, pinned -> vm.togglePin(cid, mid, pinned) },
+                                    onForwardMessage = { targetCid, sourceMid -> vm.forwardMessage(targetCid, sourceMid) },
+                                    onCreatePoll = { q, opts, anon, multi -> vm.createPoll(cid, q, opts, anon, multi) },
                                     onVotePoll = { mid, poll, optId -> vm.votePollOption(cid, mid, poll, optId) },
                                     onRequestImage = vm::ensureImageLoaded,
                                     onAttachDocument = { uri -> vm.attachDocument(cid, uri) },
@@ -119,6 +121,7 @@ class MainActivity : ComponentActivity() {
                                     state = state,
                                     onOpenChat = vm::openChat,
                                     onOpenDirectUser = vm::openOrCreateDirectChat,
+                                    onCreateGroup = vm::createGroupChat,
                                     onCallChat = vm::startOrJoinChatCall,
                                     onGlobalSearch = vm::searchGlobal,
                                     onSetStatus = vm::setMyStatus,
@@ -155,6 +158,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun consumeChatIntent(intent: Intent?) {
+        when (intent?.getStringExtra("call_action")) {
+            "accept" -> vm.acceptIncomingCall()
+            "decline" -> vm.declineIncomingCall()
+        }
         val cid = intent?.getLongExtra("chat_id", -1L) ?: -1L
         if (cid > 0L) vm.handleDeepLinkChat(cid)
     }

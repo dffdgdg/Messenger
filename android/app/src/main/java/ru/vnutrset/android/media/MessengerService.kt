@@ -113,19 +113,36 @@ class MessengerService : Service() {
 
         fun notifyIncomingCall(context: Context, callTitle: String) {
             ensureChannels(context)
+            val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             val open = PendingIntent.getActivity(
                 context,
                 999,
                 Intent(context, MainActivity::class.java),
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                flags,
+            )
+            val accept = PendingIntent.getActivity(
+                context,
+                1000,
+                Intent(context, MainActivity::class.java).putExtra("call_action", "accept"),
+                flags,
+            )
+            val decline = PendingIntent.getActivity(
+                context,
+                1001,
+                Intent(context, MainActivity::class.java).putExtra("call_action", "decline"),
+                flags,
             )
             val notif = NotificationCompat.Builder(context, CHANNEL_CALLS)
                 .setSmallIcon(android.R.drawable.stat_sys_phone_call)
                 .setContentTitle("Входящий звонок")
                 .setContentText(callTitle)
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setCategory(NotificationCompat.CATEGORY_CALL)
+                .setOngoing(true)
                 .setAutoCancel(true)
                 .setContentIntent(open)
+                .addAction(android.R.drawable.sym_action_call, "Ответить", accept)
+                .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Отклонить", decline)
                 .build()
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             nm.notify(3001, notif)

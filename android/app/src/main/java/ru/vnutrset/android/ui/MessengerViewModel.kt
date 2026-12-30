@@ -329,6 +329,58 @@ class MessengerViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun forwardMessage(targetChatId: Long, sourceMessageId: Long) {
+        viewModelScope.launch {
+            runCatching { api.sendMessage(targetChatId, "", forwardedFromId = sourceMessageId) }
+                .onSuccess { msg ->
+                    upsertMessage(msg)
+                    _state.update { it.copy(error = "Сообщение переслано") }
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(error = err.message ?: "Не удалось переслать") }
+                }
+        }
+    }
+
+    fun createGroupChat(name: String, memberIds: List<Long>) {
+        val clean = name.trim()
+        if (clean.isEmpty() || memberIds.isEmpty()) return
+        viewModelScope.launch {
+            runCatching { api.createGroupChat(clean, memberIds) }
+                .onSuccess { chat ->
+                    _state.update { st ->
+                        val next = if (st.chats.any { it.id == chat.id }) st.chats else listOf(chat) + st.chats
+                        st.copy(chats = next)
+                    }
+                    openChat(chat.id)
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(error = err.message ?: "Не удалось создать группу") }
+                }
+        }
+    }
+
+    fun createPoll(
+        chatId: Long,
+        question: String,
+        options: List<String>,
+        isAnonymous: Boolean,
+        allowsMultiple: Boolean,
+    ) {
+        val cleanQ = question.trim()
+        val cleanOpts = options.map { it.trim() }.filter { it.isNotEmpty() }
+        if (cleanQ.isEmpty() || cleanOpts.size < 2) {
+            _state.update { it.copy(error = "Укажите вопрос и минимум 2 варианта") }
+            return
+        }
+        viewModelScope.launch {
+            runCatching { api.createPoll(chatId, cleanQ, cleanOpts, isAnonymous, allowsMultiple) }
+                .onFailure { err ->
+                    _state.update { it.copy(error = err.message ?: "Не удалось создать опрос") }
+                }
+        }
+    }
+
     fun openOrCreateDirectChat(peerUserId: Long) {
         val existing = _state.value.chats.find { it.chatType == "direct" && it.peerUserId == peerUserId }
         if (existing != null) {
